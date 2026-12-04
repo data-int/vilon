@@ -157,6 +157,22 @@ cmp_cases <- function() {
       types = c("rnaseq", "meth", "cnvsnp"),
       has_clinical = TRUE,
       expect = list(main = ok6, online = ok6, merged = ok6)),
+    "synsig" = list(
+      fixture = "thca_toy_24.rda", drop = NULL,
+      types = c("rnaseq", "meth", "cnvsnp"),
+      has_clinical = TRUE,
+      synsig_stats = TRUE,
+      # Like 3type, but before online step5 the harness overwrites the
+      # three stats rdas with one synthetic significant row per method
+      # (cmp_inject_synsig_stats) so the online step5 result block --
+      # table + KM curves (kmfor=best) + comparison.png -- EXECUTES
+      # end-to-end.  No real fixture yet yields a significant online
+      # model, so this is the only case that exercises that path
+      # (cluster rdas, KM dat and figures are all REAL step-4 output).
+      # Main is unaffected (real non-significant stats; TEST_NONSIGNIF
+      # flag path).  Step4 stats comparisons involving online are
+      # tagged expected-diff (synthetic overwrite).
+      expect = list(main = ok6, online = ok6, merged = ok6)),
     "2type" = list(
       fixture = "thca_toy_24.rnaseq.cnvsnp.rda", drop = NULL,
       types = c("rnaseq", "cnvsnp"),
@@ -301,10 +317,10 @@ cmp_materialize <- function(case_id, case_spec, ver, cd) {
 ## hash of everything that feeds any step of this (case, version): snapshot
 ## manifest + fixture + case id + seed + R version + layout + pinned lib +
 ## materialize/patch/run-env generation (bump MAT_GEN whenever
-## cmp_materialize, the cmp_patch step5-shim, or the cmp_run_cmd env
+## cmp_materialize, the CMP_SHIM step4/step5 shims, or the cmp_run_cmd env
 ## prefix changes, to invalidate memoized case dirs silently holding
 ## stale inputs)
-MAT_GEN <- "3"
+MAT_GEN <- "4"
 cmp_case_hash <- function(case_id, case_spec, ver) {
   fx <- file.path(cmp_repo_root(), "tests", "fixtures", case_spec$fixture)
   paste(cmp_md5_files(file.path(ver$src, "manifest.txt")),
@@ -383,8 +399,9 @@ CMP_SEQ_BACKEND_SRC <- c(
 # Copy a script into <cd>/patched/ with the parallel backend replaced by the
 # deterministic sequential one.  Anchor: every registerDoMC(...) call must
 # occur at most once per script; anything else is left untouched.
-## -- step5 robustness shim ----------------------------------------------------
-## The frozen step5 cannot complete with clinical data as shipped:
+## -- robustness shim (frozen sources) ------------------------------------------
+## Full bug register with line numbers and the merge check-off: MERGE_NOTES.md.
+## The frozen online step5 cannot complete with clinical data as shipped:
 ##  - online: `if(!is.na(dd))` -- is.na() on a data.frame returns a matrix,
 ##    so the if() test errors ("condition has length > 1") whenever dd is a
 ##    data.frame, i.e. in EVERY world where models were found.  The "No
@@ -400,6 +417,14 @@ CMP_SEQ_BACKEND_SRC <- c(
 ##    to an error under the scripts' options(warn=2).
 ##  - both: `100*max(ddd$absHR)+1` and the "best model" points() on the
 ##    empty frame (same warn=2 / NULL traps).
+##  - online: the `met`/`meth` typo -- all three step4 scripts save
+##    `stats$meth`, step5 reads `d$met` -> the result block is a no-op
+##    REGARDLESS of significance (root cause of the missing production
+##    artifacts).  Shims the three step4 copies: `stats$met <- met`.
+##  - online: the KM path loads `tolower(met).clusters.<cn>.Rda`, but LRA
+##    step4 saves `lra.clusters.<cn>.Rda` ("lracluster" != "lra") -> file
+##    not found whenever LRAcluster is a best model.  Shimmed in both KM
+##    branches (replace_all).
 ## The shim makes each degenerate path do what the surrounding code clearly
 ## intends (no-op marker / literature-only table / empty plot) so the
 ## scripts run end-to-end.  In addition, when the script's significance
@@ -412,28 +437,49 @@ CMP_SEQ_BACKEND_SRC <- c(
 ## `patched/` copy only (next to the registerDoMC determinism patch), and
 ## every edit asserts its target line(s) occur exactly once -- it fails
 ## loudly if the frozen source ever changes.
-CMP_STEP5_SHIM <- list(
+CMP_SHIM <- list(
   main = list(
-    list(pat = "dd <- dd[as.numeric(dd$q.model) < 0.05,]",
+    list(script = "step5_genFigs.R",
+         pat = "dd <- dd[as.numeric(dd$q.model) < 0.05,]",
          rep = "dd <- dd[as.numeric(dd$q.model) < 0.05 | Sys.getenv(\"CMP_TEST_NONSIGNIF\") == \"1\",]",
          why = "TEST_NONSIGNIF: run the result block even when no model beats q<0.05"),
-    list(pat = "litProd$id <- c((max(dd$id)+1):((max(dd$id))+length(litProd$model)))",
+    list(script = "step5_genFigs.R",
+         pat = "litProd$id <- c((max(dd$id)+1):((max(dd$id))+length(litProd$model)))",
          rep = "litProd$id <- c((max(c(0, dd$id))+1):((max(c(0, dd$id)))+length(litProd$model)))",
          why = "max() on the empty post-filter set (warn=2 trap)"),
-    list(pat = "ymax<-100*max(ddd$absHR)+1;",
+    list(script = "step5_genFigs.R",
+         pat = "ymax<-100*max(ddd$absHR)+1;",
          rep = "ymax<-100*max(c(0, ddd$absHR))+1;",
          why = "max() on the empty frame (warn=2 trap)"),
-    list(pat = "points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
+    list(script = "step5_genFigs.R",
+         pat = "points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
          rep = "if (length(ddd)) points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
          why = "points() on NULL when ddd is empty")),
   online = list(
-    list(pat = "d$id<-seq(NROW(d));",
+    ## step4: the met/meth typo (MERGE_NOTES O5) -- without `stats$met` the
+    ## step5 result block can never run on real data
+    list(script = "step4_ViLoN.R",
+         pat = "stats$meth <- met",
+         rep = c("stats$meth <- met", "stats$met <- met"),
+         why = "met/meth typo: step5 reads d$met"),
+    list(script = "step4_SNF.R",
+         pat = "stats$meth <- met",
+         rep = c("stats$meth <- met", "stats$met <- met"),
+         why = "met/meth typo: step5 reads d$met"),
+    list(script = "step4_LRAcluster.R",
+         pat = "stats$meth <- met",
+         rep = c("stats$meth <- met", "stats$met <- met"),
+         why = "met/meth typo: step5 reads d$met"),
+    list(script = "step5_genFigs.R",
+         pat = "d$id<-seq(NROW(d));",
          rep = "if (is.data.frame(d)) { d$id<-seq(NROW(d));",
          why = "d is NA when all stats tables are NULL ($ on atomic)"),
-    list(pat = "dd$p<-as.numeric(unlist(strsplit(d$pFacs,\", \")))",
+    list(script = "step5_genFigs.R",
+         pat = "dd$p<-as.numeric(unlist(strsplit(d$pFacs,\", \")))",
          rep = "dd$p<-as.numeric(unlist(strsplit(d$pFacs,\", \"))) } else dd <- NULL",
          why = "close the d-guard; dd <- NULL when there is no d"),
-    list(pat = c("if (length(adjusted.res)>1){",
+    list(script = "step5_genFigs.R",
+         pat = c("if (length(adjusted.res)>1){",
                  "do.call(rbind,adjusted.res)",
                  "}else{",
                  "adjusted.res[[1]]",
@@ -444,31 +490,53 @@ CMP_STEP5_SHIM <- list(
                  "adj[[1]]",
                  "}"),
          why = "rbind only the per-method adjusted subsets (the 15-col vs 19-col rbind errors)"),
-    list(pat = "if(!is.na(dd)){",
+    list(script = "step5_genFigs.R",
+         pat = "if(!is.na(dd)){",
          rep = "if (is.data.frame(dd) && nrow(dd) > 0){",
          why = "is.na() on a data.frame is a matrix -> if() errors (the fatal latent bug)"),
-    list(pat = "dd <- dd[as.numeric(dd$q.model) < as.numeric(cfgTable$online.pmodel),]",
+    list(script = "step5_genFigs.R",
+         pat = "dd <- dd[as.numeric(dd$q.model) < as.numeric(cfgTable$online.pmodel),]",
          rep = "dd <- dd[as.numeric(dd$q.model) < as.numeric(cfgTable$online.pmodel) | Sys.getenv(\"CMP_TEST_NONSIGNIF\") == \"1\",]",
          why = "TEST_NONSIGNIF: run the result block even when nothing beats pmodel"),
-    list(pat = "ymax<-100*max(ddd$absHR)+1;",
+    list(script = "step5_genFigs.R",
+         pat = "ymax<-100*max(ddd$absHR)+1;",
          rep = "ymax<-100*max(c(0, ddd$absHR))+1;",
          why = "max() on the empty frame (warn=2 trap)"),
-    list(pat = "points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
+    list(script = "step5_genFigs.R",
+         pat = "points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
          rep = "if (length(ddd)) points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
-         why = "points() on NULL when ddd is empty"))
+         why = "points() on NULL when ddd is empty"),
+    ## MERGE_NOTES O6: LRA step4 saves lra.clusters.<cn>.Rda but step5 loads
+    ## tolower("LRAcluster") = "lracluster" -> file not found (both KM
+    ## branches; the line occurs twice, hence replace_all)
+    list(script = "step5_genFigs.R", replace_all = TRUE,
+         pat = "load(file=paste0(\"./\",tolower(met),\".clusters.\", cn, \".Rda\"), kmData <- new.env())",
+         rep = "load(file=paste0(\"./\", if (tolower(met) == \"lracluster\") \"lra\" else tolower(met), \".clusters.\", cn, \".Rda\"), kmData <- new.env())",
+         why = "KM cluster-filename: LRA step4 saves 'lra.*', not 'lracluster.*'"))
 )
 
 cmp_apply_shim <- function(txt, layout, script_rel) {
-  for (e in CMP_STEP5_SHIM[[layout]]) {
+  base <- basename(script_rel)
+  for (e in CMP_SHIM[[layout]]) {
+    if (!is.null(e$script) && e$script != base) next
     pats <- trimws(e$pat)
     idxs <- which(vapply(seq_along(txt), function(i) {
       if (i + length(pats) - 1 > length(txt)) return(FALSE)
       all(trimws(txt[i:(i + length(pats) - 1)]) == pats)
     }, logical(1)))
-    if (length(idxs) != 1)
-      stop("cmp_patch: step5 shim target not found exactly once in ",
+    if (!isTRUE(e$replace_all) && length(idxs) != 1)
+      stop("cmp_patch: shim target not found exactly once in ",
            script_rel, " (", layout, "): [", e$why, "] ", e$pat[1])
-    for (k in seq_along(pats)) txt[idxs + k - 1] <- e$rep[k]
+    if (isTRUE(e$replace_all) && length(idxs) < 1)
+      stop("cmp_patch: shim target not found in ",
+           script_rel, " (", layout, "): [", e$why, "] ", e$pat[1])
+    ## replace (bottom-up so earlier indices stay valid); rep may be
+    ## longer than the pattern (line insertion, e.g. the met fix)
+    for (i in rev(idxs)) {
+      tail_ <- if (i + length(pats) <= length(txt))
+        txt[seq(i + length(pats), length(txt))] else character(0)
+      txt <- c(txt[seq_len(i - 1)], e$rep, tail_)
+    }
   }
   txt
 }
@@ -481,8 +549,10 @@ cmp_patch <- function(script_rel, ver, cd) {
     stop("cmp_patch: multiple registerDoMC calls in ", script_rel)
   if (length(idx) == 1)
     txt <- append(txt[-idx], CMP_SEQ_BACKEND_SRC, after = idx - 1)
-  if (basename(script_rel) == "step5_genFigs.R")
-    txt <- cmp_apply_shim(txt, ver$layout, script_rel)
+  ## robustness shims (MERGE_NOTES): every entry asserts its target(s)
+  ## occur in the frozen source; entries not matching this script are
+  ## skipped inside cmp_apply_shim
+  txt <- cmp_apply_shim(txt, ver$layout, script_rel)
   dir.create(file.path(cd, "patched"), showWarnings = FALSE)
   out <- file.path(cd, "patched", script_rel)
   dir.create(dirname(out), recursive = TRUE, showWarnings = FALSE)
@@ -597,7 +667,56 @@ cmp_step5_filter_empty <- function(ver, cd) {
   TRUE
 }
 
+## synsig case: the real (shimmed) step4 on the 24-patient fixture writes
+## only non-significant stats rows (log2HRs = ""), so the online step5
+## result block (table + KM curves + plot) can never execute on the
+## fixture alone.  This overwrites the online stats rdas with one
+## SYNTHETIC significant row per method -- real schema, real grSize
+## format, cluster sizes summing to the fixture's n=24, cns that exist in
+## the real cluster rdas -- so the frozen block code runs end-to-end.
+## Fixed values: this is a code-path test, not a data claim.  (Only the
+## online layout is injected; the step4 stats comparison for this case is
+## tagged expected-diff accordingly.)
+cmp_inject_synsig_stats <- function(case_spec, cd) {
+  dTypes <- paste(case_spec$types, collapse = ".")
+  rows <- list(
+    ViLoN      = list(cn = "6", AIC = "56.17", BIC = "66.18", p = "0.0012",
+                      q = "0.0041", avgHR = "1.9", meanLog2HR = "0.93",
+                      maxHR = "2.5", maxLog2HR = "1.32",
+                      log2HRs = "0.85, 1.12", pFacs = "0.012, 0.024",
+                      grSize = "[18], 4, 2", nSig = "2", pctSig = "0.5"),
+    SNF        = list(cn = "5", AIC = "52.44", BIC = "62.44", p = "0.0021",
+                      q = "0.0062", avgHR = "1.8", meanLog2HR = "0.88",
+                      maxHR = "2.3", maxLog2HR = "1.2",
+                      log2HRs = "0.72, 0.98", pFacs = "0.009, 0.031",
+                      grSize = "[15], 5, 4", nSig = "2", pctSig = "0.5"),
+    LRAcluster = list(cn = "4", AIC = "49.87", BIC = "59.87", p = "0.0011",
+                      q = "0.0035", avgHR = "1.75", meanLog2HR = "0.82",
+                      maxHR = "2.4", maxLog2HR = "1.05",
+                      log2HRs = "0.61, 0.88, 1.05",
+                      pFacs = "0.007, 0.019, 0.042",
+                      grSize = "[12], 5, 4, 3", nSig = "3", pctSig = "1")
+  )
+  for (met in names(rows)) {
+    f <- file.path(cd, sprintf("vilon.online_%s-int.%s.Rda", dTypes, met))
+    if (!file.exists(f)) stop("synsig injection: missing ", f)
+    e <- new.env(); load(f, envir = e)
+    st <- get("stats", envir = e)
+    r <- st[1, , drop = FALSE]      # schema template (real column classes)
+    r[] <- lapply(names(r), function(nm)
+      if (nm == "fullSize") r[[nm]][1] else as.character(r[[nm]][1]))
+    for (nm in names(rows[[met]])) r[[nm]] <- rows[[met]][[nm]]
+    r$model <- "int"; r$facs <- "synthetic"; r$grAve <- "3"
+    if ("met" %in% names(r)) r$met <- met
+    stats <- data.frame(r, stringsAsFactors = FALSE)
+    save(stats, file = f)
+  }
+  invisible(NULL)
+}
+
 cmp_run_step5 <- function(case_id, case_spec, ver, cd) {
+  if (isTRUE(case_spec$synsig_stats) && ver$layout == "online")
+    cmp_inject_synsig_stats(case_spec, cd)
   p <- cmp_patch("step5_genFigs.R", ver, cd)
   ## TEST_NONSIGNIF backstop: the frozen scripts drop every result unless a
   ## model clears its significance filter, so on a fixture where nothing
@@ -855,5 +974,12 @@ cmp_expected_diffs <- function(case_id, case_spec, step_id, va, vb) {
   }
   if (case_id == "noclin" && step_id == "step5")
     rs <- c(rs, "main requires clinical data, online/merged do not")
+  if (isTRUE(case_spec$synsig_stats) &&
+      step_id %in% c("step4a", "step4b", "step4c") &&
+      "online" %in% c(va, vb))
+    rs <- c(rs, paste0("synsig case: online stats rdas are overwritten with ",
+                       "synthetic significant rows before step5 (to execute ",
+                       "the result block), so the step4 stats table ",
+                       "comparison is not informative for this case"))
   rs
 }

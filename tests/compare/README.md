@@ -61,6 +61,7 @@ inputs), (2) set its expectation rows, (3) run
 | case | fixture | types | clinical | purpose |
 |------|---------|-------|----------|---------|
 | `3type`  | `thca_toy_24.rda`                  | rnaseq(500), meth(480), cnvsnp(420) | yes  | full pipeline, both source versions run end-to-end |
+| `synsig` | `thca_toy_24.rda`                  | rnaseq(500), meth(480), cnvsnp(420) | yes  | like 3type, but the online stats tables are overwritten with one synthetic significant row per method before step5, so the online result block (table + KM curves + `comparison.png`) *executes* end-to-end — the only case that exercises that path (real fixture never yields a significant online model) |
 | `2type`  | `thca_toy_24.rnaseq.cnvsnp.rda`    | rnaseq(500), cnvsnp(420)             | yes  | type-set flexibility (main hard-codes 3 types — its one documented failure) |
 | `noclin` | `thca_toy_24.rda` (clinicalData dropped) | all 3 | **no** | optional clinical (online made it optional; main requires it) |
 | `tiny`   | `thca_toy_8x500.rda`               | all 3 (500 each)                     | yes  | degenerate case: 8 patients, zero events — every step-4 variant of both source versions crashes (characterized); the merged version must run it cleanly |
@@ -112,22 +113,31 @@ events).
   silently voided the coxphf pin, the BLAS pin and the TEST_NONSIGNIF
   flag (caught 2026-12-04 by the flag landing on a fixture where the
   filter should have been bypassed).
-* **Step5 robustness shim** (`cmp_apply_shim` + `CMP_STEP5_SHIM`): the
-  frozen step5 *cannot complete with clinical data as shipped* (see
-  "Characterized bugs" below) — the fatal `if(!is.na(dd))` matrix test,
-  `$` on an NA scalar, a mixed-column rbind, and `max()`-on-empty traps
-  under `options(warn=2)`.  So the per-run `patched/` copy (never the
-  frozen snapshot) gets a handful of surgical line edits that make each
-  degenerate path do what the surrounding code clearly intends (no-op
-  marker / literature-only table / empty plot).  Every edit asserts its
-  target occurs exactly once, so a changed frozen source fails loudly.
-  In addition, when the script's significance filter would drop
-  **every row** the harness exports `CMP_TEST_NONSIGNIF=1` and the filter
-  is bypassed, so the result block (table + KM curves + plot) still
-  *executes* on whatever rows exist instead of being skipped.
+* **Robustness shim** (`cmp_apply_shim` + `CMP_SHIM`): the frozen step5
+  *cannot complete with clinical data as shipped* (see "Characterized
+  bugs" below) — the fatal `if(!is.na(dd))` matrix test, `$` on an NA
+  scalar, a mixed-column rbind, `max()`-on-empty traps under
+  `options(warn=2)`, the `met`/`meth` typo (all three online step4
+  scripts save `stats$meth` while step5 reads `d$met` — without the
+  shimmed `stats$met <- met` the result block can never run on real
+  data), and the `lracluster`/`lra` KM cluster-filename mismatch.  So
+  the per-run `patched/` copies (never the frozen snapshots) get a
+  handful of surgical line edits that make each degenerate path do what
+  the surrounding code clearly intends (no-op marker / literature-only
+  table / empty plot).  Every edit asserts its target occurs exactly
+  once (or, for the KM filename, in *both* occurrences via
+  `replace_all`), so a changed frozen source fails loudly.  Shims ≠
+  fixes: the merged code must address every one of them — see
+  `MERGE_NOTES.md`.  In addition, when the script's significance filter
+  would drop **every row** the harness exports `CMP_TEST_NONSIGNIF=1` and
+  the filter is bypassed, so the result block (table + KM curves + plot)
+  still *executes* on whatever rows exist instead of being skipped.
 * **Steps**: step2 (R), step3 (perl `tools/genBPGs.pl` directly, bypassing
   snakemake), step4a (ViLoN), step4b (SNF), step4c (LRAcluster), step5
-  (under `xvfb-run` for X11 when available).
+  (under `xvfb-run` for X11 when available).  The `synsig` case injects
+  synthetic significant stats rows into the online stats rdas right
+  before step5 (`cmp_inject_synsig_stats`) so the online result block
+  executes — deterministic, documented, online-layout-only.
 * **Memoization**: successful steps cache under `run/<case>/<ver>/<step>/`
   keyed by a hash of snapshot manifest + fixture + case + seed + R version
   + layout + materialize generation (`MAT_GEN` — bump it when the
@@ -157,6 +167,21 @@ hard-coded q<0.05); `100*max(ddd$absHR)+1` hits the same trap on the
 empty frame.  The harness shim (above) makes these degenerate paths
 behave as the surrounding code intends and runs the result block via
 `CMP_TEST_NONSIGNIF` when no model has a significant facet.
+
+**Online `met`/`meth` typo — the result block is dead code even after
+those fixes.**  All three online step4 scripts save `stats$meth <- met`,
+but step5 reads `d$met` everywhere (`dd$met`, the per-method BH loop, the
+KM `cn` selection, the final plot).  `d$met` is NULL → `dd$met` is NULL →
+the BH loop never runs and the subset rbind is empty → the block is a
+no-op **regardless of significance** (pre-shim: it hits the `is.na`
+crash instead).  This is the root cause of the missing production
+artifacts.  A second KM-path bug: step5 loads
+`paste0("./", tolower(met), ".clusters.", cn, ".Rda")` but LRA step4
+saves `lra.clusters.<cn>.Rda` — `tolower("LRAcluster")` ≠ `"lra"`, so KM
+crashes whenever LRAcluster is a best model.  The shim fixes both (step4
+gets `stats$met <- met`; step5 maps the LRA prefix).  Full bug register
+with line numbers, evidence and merge check-off:
+`MERGE_NOTES.md` at the repo root.
 
 Small-n / zero-event crashes (the `tiny` case; 8 patients, both versions):
 step4a `BM_gaussian` at cn=9 (`blockmodelskmeans` eigenvector subscript),

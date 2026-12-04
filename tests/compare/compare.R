@@ -420,7 +420,21 @@ md <- c(md, "", "## Summary", "",
         "    becomes a try-error in both versions.  The harness pins coxphf",
         "    1.13.1 (current at the 2023 production runs) via CMP_RLIB; the",
         "    merged version should reset rownames before fitting (or pin",
-        "    coxphf).")
+        "    coxphf).",
+        "13. **online `met`/`meth` typo**: all three online step4 scripts",
+        "    save `stats$meth <- met`, but step5 reads `d$met` everywhere ->",
+        "    `dd$met` is NULL -> the per-method BH loop never runs and the",
+        "    result block is a no-op REGARDLESS of significance (root cause",
+        "    of the missing production step5 artifacts).  Shimmed in the",
+        "    per-run step4 copies (`stats$met <- met`).",
+        "14. **online KM cluster-filename mismatch**: step5 loads",
+        "    `paste0('./', tolower(met), '.clusters.', cn, '.Rda')` but LRA",
+        "    step4 saves `lra.clusters.<cn>.Rda`; `tolower('LRAcluster')` is",
+        "    'lracluster' -> file-not-found whenever LRAcluster is a best",
+        "    model.  Shimmed (LRA prefix mapped).",
+        "",
+        "Full register with line numbers, evidence and merge check-off:",
+        "`MERGE_NOTES.md` at the repo root.")
 
 report_file <- file.path(run_dir, "report.md")
 writeLines(md, report_file)
