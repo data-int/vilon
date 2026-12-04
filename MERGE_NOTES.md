@@ -159,9 +159,76 @@ every bug on this list must be fixed in the merged code itself.**
 | M3 hard-coding           | no (cases 2type/noclin = acceptance tests) | ☐ |
 | E1 coxphf 1.13.4         | yes (env pin `CMP_RLIB`) | ☐ (robustness) |
 
+## Merge step 1 (done): config contract + code root
+
+Deliverables: `vilon_common.R` (shared preamble), `config.txt` (runnable
+default set at the repo root), `tests/test_vilon_common.R` (green: code-root
+resolution, defaults, parse, overrides, repo-file validation, choice check).
+
+### Code root vs working root
+
+The frozen sources assume code and data in ONE flat directory (all shared
+refs CWD-relative: `tools/genBPGs.pl`, `data/*.tsv`, `literature/*.txt`,
+`LRAcluster/R/*.R`).  The merged standalone separates the two:
+
+* **Code root** = the repo dir (`vilon_common.R`, `tools/`, `data/`,
+  `literature/`, `LRAcluster/`).  Resolution order: `VILON_ROOT` env var →
+  CWD, if it contains the marker `tools/genBPGs.pl` → hard error with
+  remedy.
+* **Working root** = the CWD: input CSVs, `config.txt`, intermediates and
+  `results/` (online's flat model).
+
+Every shared-code reference goes through `vilon_asset()` /
+`vilon_data_file()` / `vilon_tool()` / `vilon_literature_file()` /
+`vilon_lra_source()`; all data I/O stays CWD-relative.  Each merged step
+begins with:
+
+    source(file.path(Sys.getenv("VILON_ROOT", unset = getwd()),
+                     "vilon_common.R"))
+
+Harness note (merge step 7): `merged` runs from the run dir, so the harness
+must export `VILON_ROOT=<repo root>` for those runs.
+
+### config.txt contract
+
+Flat `key<TAB>value`; `#`/blank lines ignored; the file is OPTIONAL (the
+defaults apply); unknown keys warn and are ignored.  Read by
+`vilon_common.R::vilon_read_config()` into the 1-row **character**
+`cfgTable` (steps consume via `as.numeric(cfgTable$kmin)` etc.).  The
+repo-root `config.txt` is the documented default set; a working-dir copy
+overrides key by key.  Key names are the frozen online names with the
+`online.` prefix dropped (the online code reads them as
+`cfgTable$online.<key>`).
+
+| key | default | read by (frozen online refs) | notes |
+|---|---|---|---|
+| `kmin` | 2 | step4 ViLoN :303 / SNF :109 / LRA :85; step5 :120 (kmfor=all) | cluster-range lower bound |
+| `kmax` | 9 | step4 ViLoN :304 / SNF :110 / LRA :86; step5 :121 | merged clamps to `min(kmax, n-1)` (O10) |
+| `pmodel` | 1 | step4 ViLoN :383 / SNF :151 / LRA :122; step5 :93 | model-level q threshold |
+| `ppairwise` | 0.05 | step4 ViLoN :384 / SNF :152 / LRA :123 | facet (pairwise) prob threshold |
+| `coxfor` | all | **dead key in the frozen online** (config.txt only, never read) | merged step4 implements it: `all` = fit cox for every k in range (online behavior) / `best` = best-AIC k only / `none` = clustering only, no stats rows |
+| `kmfor` | best | step5 :114, :118 | `all` / `best` / `none` |
+| `snf` | snf | step4_SNF :10 (`=="snf"` gate) | `none` disables SNF |
+| `lra` | lra | LRA step4 :11 (`=="lra"` gate) | `none` disables LRA |
+| `cores` | 8 | step1 :18, step2 :27, step4 ViLoN :106 | read by the frozen code but **absent from the frozen config.txt** |
+| `snf.K` | 5 | new — frozen hard-codes `K = 20` (step4_SNF :20) | merged clamps to `n-1` (O10) |
+| `snf.alpha` | 0.5 | new — frozen hard-codes `alpha = 0.5` (:21) | |
+| `snf.T` | 10 | new — frozen hard-codes `T = 10` (:22) | |
+
+`clinical` is **not** a config key: step1 auto-sets it (frozen step1 :47,
+when a clinical CSV is present in the working dir) and step5 :10 reads it;
+the merged version keeps that (merged key name `clinical`).
+
+Parse notes: values are stored as character; `read.table` normalizes
+numeric-looking values ("9.0" → "9") and the steps coerce with
+`as.numeric()` anyway.  The frozen `row.names=1` + `t()` transpose read was
+replaced by a plain two-column `key/value` parse (the transpose path lost
+its names after `[[1]]` extraction, silently yielding zero overrides).
+
 ## Merge sequence (approved)
 
-1. `config.txt` contract + code root.
+1. ~~`config.txt` contract + code root.~~ **done** — `vilon_common.R` +
+   `config.txt` + `tests/test_vilon_common.R` (see section above).
 2. step1: CSV reader, `can` auto-derived, inroot/outroot.
 3. step2/step3: re-parameterized (types from config, name-based indexing,
    `1t_nt.` strip — O7).

@@ -1,0 +1,47 @@
+## ViLoN config.txt -- the merged pipeline's parameter contract.
+##
+## Format: tab-separated `key<TAB>value`, one per line.  Lines starting
+## with '#' and blank lines are ignored.  This file lives in the WORKING
+## directory (alongside the input CSVs) and is OPTIONAL -- any key you
+## omit falls back to the default shown here.  Unknown keys are ignored
+## with a warning.  See vilon_common.R::vilon_read_config() for the
+## authoritative default set, and MERGE_NOTES.md for the contract.
+##
+## (The frozen web-server version namespaced every key with an 'online.'
+## prefix; the merged standalone contract drops that prefix.)
+
+## -- clustering range (applied to ViLoN + LRAcluster) --
+## the explore range is clamped to min(kmax, n-1) so small cohorts do not
+## crash the block-model / kmeans calls
+kmin	2
+kmax	9
+
+## -- significance thresholds --
+## pmodel    : model-level BH-adjusted q; a model row is stored iff q < pmodel
+## ppairwise : facet (pairwise coefficient) threshold; a facet is "significant"
+##             iff fit$prob < ppairwise
+pmodel	1
+ppairwise	0.05
+
+## -- which models to fit cox for:  all | best | none
+coxfor	all
+
+## -- which models to draw Kaplan-Meier curves for:  all | best | none
+kmfor	best
+
+## -- method toggles:  'snf' enables SNF, 'none' disables it (likewise lra)
+snf	snf
+lra	lra
+
+## -- worker threads for the parallel steps
+cores	8
+
+## -- SNF parameters (MERGE: parameterized; the frozen source hard-coded
+##    K=20, alpha=0.5, T=10).  K is clamped to n-1 at run time.
+snf.K	5
+snf.alpha	0.5
+snf.T	10
+
+## NOTE: 'clinical' is not a config key.  It is auto-set to TRUE when a
+## clinical CSV is present in the working directory (and drives the
+## survival-dependent steps), matching the web-server behavior.
