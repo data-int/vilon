@@ -770,11 +770,15 @@ cmp_ensure_step <- function(case_id, case_spec, ver, cd, step_id,
 # ---------------------------------------------------------------------------
 # Canonical artifact keys ignore version-specific prefixes:
 #   ranked lists / bpgs:  "<type>|<method>|<patient>"
+# The name is <can>.<type>.<method>[.1t_nt].<patient>.prior01.(P.rnk|bpg);
+# the method token anchors it (the frozen versions carry the constant
+# "1t_nt." token, the merged ones do not -- O7).  Patient ids are
+# normalized across versions (dash vs dot barcodes).
 cmp_key_of <- function(fname) {
   type   <- sub("^.*[.](rnaseq|meth|cnvsnp)[.].*$", "\\1", fname)
-  method <- sub("^.*[.](limmaTMMVoom|scaleLimma)[.]1t_nt[.].*$", "\\1", fname)
-  ## patient ids are normalized across versions (dash vs dot barcodes)
-  patient <- sub("^.*1t_nt[.]", "", sub("\\.prior01[.].*$", "", fname))
+  method <- sub("^.*[.](limmaTMMVoom|scaleLimma)([.]1t_nt)?[.].*$", "\\1", fname)
+  patient <- sub("^.*[.](limmaTMMVoom|scaleLimma)([.]1t_nt)?[.]", "",
+                 sub("[.]prior01[.]((P)[.]rnk|bpg)$", "", fname))
   patient <- gsub("-", ".", patient)
   paste(type, method, patient, sep = "|")
 }

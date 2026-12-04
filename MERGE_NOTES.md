@@ -149,7 +149,7 @@ every bug on this list must be fixed in the merged code itself.**
 | O4 `max()`-on-empty      | yes (step5)   | ☐ |
 | O5 `met`/`meth` typo     | yes (step4 ×3, via `stats$met <- met`) | ☐ |
 | O6 `lracluster`/`lra` KM filename | yes (step5, both KM branches) | ☐ |
-| O7 3-token ID parsing    | no (materializer emulates production dot-names) | ☐ |
+| O7 3-token ID parsing    | no (materializer emulates production dot-names) | ✔ at the source (merged step2 emits no `1t_nt.` token; step4 will parse the patient ID explicitly) |
 | O8 `fullSize` rnaseqT    | no            | ☐ |
 | O9 LRA sapply→array      | no (fixtures use unequal shapes) | ☐ |
 | O10 small-n/zero-event   | no (tiny case = acceptance test for merged) | ☐ |
@@ -291,14 +291,107 @@ CSVs (`<can>.<type>.csv` from the fixture) and actually RUN step1
 contract is exercised end-to-end; `VILON_ROOT` must point at the repo
 root.
 
+## Merge step 3 (done): step2/step3 re-parameterized
+
+Deliverables: `step2_normData.ViLoN.R` (rewritten),
+`step3_genBPGs.ViLoN.py` (rewritten), `tests/test_step2_normData.R`
+(green: 16 checks — synthetic end-to-end, frozen-main equivalence,
+failure modes) and the `cmp_key_of` update in
+`tests/compare/lib/compare-lib.R`.
+
+### step2 (merged)
+
+    Rscript step2_normData.ViLoN.R [outroot]        (default ".")
+
+* Nothing hard-coded: `can`, `dataTypes`, `dataTypesVoom`, `nData` and
+  `cores` all come from the single `meta.T.comPatients.*.rda` in
+  outroot (glob `^meta[.]T[.]comPatients[.][^.]+[.]rda$`, exactly one
+  required — one analysis per working dir; `can` parsed from the
+  file name; the combined-rda name is rebuilt from `dataTypes` because
+  a `*.T.comPatients.<can>.rda` glob would also match the meta file).
+* NAME-based indexing: the combined rda is indexed by `<type>T`
+  (main's positional `Data[[1]][[n]]` removed — M3).
+* `voomAvsB`/`limmaAvsB` bodies are byte-identical to the frozen
+  versions (same limma/edgeR calls -> comparable numerics).
+* Ranking: online's tie-break (P desc, then logFC desc; logFC dropped
+  before writing) — main sorted by P only (row ORDER may differ; the
+  harness compares content and reports order separately).
+* Output: `<outroot>/normalized/<can>.<type>.<method>.<patient>.prior01.P.rnk`
+  — **no `1t_nt.` token** (O7 fixed at the source: the constant token
+  had no semantic value and broke patient-ID parsing by positional
+  dot-tokens downstream; the frozen versions keep it, so the harness
+  canonical keyer must accept both styles — see below).
+* `registerDoMC(ncores)` kept at top level with the variable argument
+  (the harness determinism patch anchors on this single call).
+
+### step3 (merged)
+
+    cd <outroot>
+    snakemake -s <code-root>/step3_genBPGs.ViLoN.py -j N
+
+* Flat CWD model (as online): converts everything in
+  `normalized/*.P.rnk` to `bpgs/*.bpg` (name = rnk name with
+  `.P.rnk` -> `.bpg`); no cancer-type token needed (discovery is
+  pattern-based; the frozen `CAN` variable was unused in both).
+* Code-root assets (`tools/genBPGs.pl`, `data/c5.bp...`,
+  `data/c2.cp...`) resolve via marker-validated `VILON_ROOT` >
+  script's own dir (through `workflow.snakefile`) > CWD — mirrors
+  `vilon_common.R` on the R side.
+* The rule shell now does `mkdir -p {OUTDIR}` (snakemake does not
+  create parent dirs for shell outputs; the frozen `> {output}`
+  redirect fails when `bpgs/` is absent — observed on snakemake
+  9.27.2).
+* `perl tools/genBPGs.pl` is identical in both frozen versions (no
+  merge delta there).
+
+### Harness change (frozen-compatible)
+
+* `cmp_key_of()` re-anchored on the method token:
+  `<can>.<type>.<method>[.1t_nt].<patient>.prior01.(P.rnk|bpg)` —
+  `1t_nt` optional, patient = everything after the method token (dot
+  barcodes survive).  Verified: all 1056 pre-existing frozen
+  rnk/bpg file names yield byte-identical canonical keys under the
+  old and the new function.
+
+### Findings
+
+* `vapply(X, f, character(1))` NAMES its result with X (the file
+  names): `identical()` on two such vectors from different inputs is
+  FALSE even when all values match (test-design trap; `unname()`).
+* Under snakemake >= 8 (checked 9.27.2) the job SUBPROCESS re-execs
+  the workflow file, so `__file__` points into the snakemake package.
+  `workflow.snakefile` is the reliable global (present at module top
+  level AND in rule bodies, correct in the job subprocess too).
+* `save(NULL, file=...)` errors on current R ("object 'NULL' not
+  found") — test dummies must save a real object.
+
+### Equivalence evidence (pre-harness)
+
+* `tests/test_step2_normData.R` section B: merged step1+step2 on the
+  real 8-patient fixture reproduce the frozen **main** step2 ranked
+  lists (24/24 lists; max |P diff| = 6.8e-14 through the CSV
+  round-trip).
+* The snakemake rule's bpg output is byte-identical to a direct
+  `perl genBPGs.pl` invocation with the same inputs (checked with the
+  full data/ gene-set tables).
+
+Harness note (merge step 7): the merged runs materialize the INPUT
+CSVs and run the real step1 (`CMP_STEPS` gains `step1` for layout
+`merged` only); the merged step2 then runs with CWD = the run dir and
+NO CLI argument (outroot defaults to "."), with `VILON_ROOT` exported
+at the repo root so the patched step scripts can source
+`vilon_common.R` (the run dir only carries a symlinked
+`tools/genBPGs.pl` marker, not the preamble).
+
 ## Merge sequence (approved)
 
 1. ~~`config.txt` contract + code root.~~ **done** — `vilon_common.R` +
    `config.txt` + `tests/test_vilon_common.R` (see section above).
 2. ~~step1: CSV reader, `can` auto-derived, inroot/outroot.~~ **done** —
    see "Merge step 2 (done)" above.
-3. step2/step3: re-parameterized (types from config, name-based indexing,
-   `1t_nt.` strip — O7).
+3. ~~step2/step3: re-parameterized (types from config, name-based
+   indexing, `1t_nt.` strip — O7).~~ **done** — see "Merge step 3
+   (done)" above.
 4. step4: K/alpha/T from config (defaults 5/0.5/10), cluster range
    `min(kmax, n-1)`, K ≤ n-1, zero-event handling, LRA `lapply` fix (O8, O9,
    O10), `stats$met` (O5).
