@@ -225,11 +225,78 @@ numeric-looking values ("9.0" → "9") and the steps coerce with
 replaced by a plain two-column `key/value` parse (the transpose path lost
 its names after `[[1]]` extraction, silently yielding zero overrides).
 
+## Merge step 2 (done): step1 CSV reader, auto-derived can, inroot/outroot
+
+Deliverables: `step1_getData.ViLoN.R` (rewritten: the TCGA2STAT download
+flow is replaced by a local-CSV reader; the file NAME is kept so the
+`step1 -> step2 -> ...` invocation is unchanged),
+`vilon_common.R::vilon_promote_rownames()`, `tests/test_step1_readData.R`
+(green: 29 checks — round-trips, both CSV quoting styles, config
+defaults/overrides, flat model, all failure modes).
+
+### CLI / roots
+
+    Rscript step1_getData.ViLoN.R [inroot] [outroot]      (both default ".")
+
+inroot holds the input CSVs (+ optional config.txt); outroot receives the
+artifacts.  `inroot == outroot == "."` is the flat working-dir model
+(online's).  Downstream steps (merge steps 3-5) take `[outroot]` and find
+their inputs there via the meta rda (see below).
+
+### Input contract
+
+* EVERY `*.csv` in inroot is named `<can>.<type>.csv`; `can` = first
+  dot-token (auto-derived, must be identical across all files — this
+  replaces the frozen hard-codes: main `can <- "THCA"`, online
+  `can <- "vilon.online"`); `type` = last dot-token (online's rule).
+  Strict errors: no CSVs, bare type name, mismatched can, duplicate
+  types, multiple clinical files.
+* CSV layout: first column = feature IDs (data types) / sample IDs
+  (clinical) with an EMPTY header cell; remaining columns = one per
+  patient, numeric (validated).  Clinical keeps/synthesizes a `sample`
+  column; empty cells in clinical character columns are normalized to
+  NA (CSVs have no missing marker).
+* `read.csv(..., check.names = FALSE)`: input names are never mangled
+  (e.g. "Composite Element REF", dashed TCGA barcodes).
+
+### Output contract (artifacts, in outroot)
+
+* `<dataTypes>.T.comPatients.<can>.rda` — objects `<type>T` as MATRICES
+  (gene rows x patient cols) + `clinicalData` (data.frame, leading
+  `sample` column).  `dataTypes` is in `dir()` (alphabetical) order, as
+  in the online step1.
+* `meta.T.comPatients.<can>.rda` — `nData`, `dataTypes`,
+  `dataTypesVoom`, `cfgTable` (12 keys + auto `clinical`).  Downstream
+  steps glob exactly ONE `meta.T.comPatients.*.rda` in outroot (one
+  analysis per working dir), take `can` from its name, and rebuild the
+  combined-rda name from `dataTypes` (a `*.T.comPatients.<can>.rda` glob
+  would also match the `meta.` file).
+
+### Findings (R 4.3.1 on this box)
+
+* base `read.csv`/`read.table` does NOT promote an unnamed leading
+  column to row names (the new backported read.table's `rlabp` heuristic
+  only fires when the header has one more field than the data rows).
+  Hence the explicit `vilon_promote_rownames()` (leading character
+  column named `""`/`X`, no NAs/dups -> row names).
+* `data.frame(...)` applies `check.names` at construction (test-design
+  trap: names were mangled before they ever hit a CSV).
+* The fixture's clinical is a character matrix; the CSV round-trip
+  legitimately parses `"74"` -> 74, so downstream clinical columns are
+  numeric (better for Surv()).
+
+Harness note (merge step 7): `merged` runs must materialize the INPUT
+CSVs (`<can>.<type>.csv` from the fixture) and actually RUN step1
+(`CMP_STEPS` gains `step1` for layout `merged` only), so the CSV
+contract is exercised end-to-end; `VILON_ROOT` must point at the repo
+root.
+
 ## Merge sequence (approved)
 
 1. ~~`config.txt` contract + code root.~~ **done** — `vilon_common.R` +
    `config.txt` + `tests/test_vilon_common.R` (see section above).
-2. step1: CSV reader, `can` auto-derived, inroot/outroot.
+2. ~~step1: CSV reader, `can` auto-derived, inroot/outroot.~~ **done** —
+   see "Merge step 2 (done)" above.
 3. step2/step3: re-parameterized (types from config, name-based indexing,
    `1t_nt.` strip — O7).
 4. step4: K/alpha/T from config (defaults 5/0.5/10), cluster range

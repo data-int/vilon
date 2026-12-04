@@ -118,3 +118,23 @@ vilon_check_choice <- function(key, val, allowed) {
                  key, paste(allowed, collapse = "/"), val))
   v
 }
+
+## --- CSV row-name handling ---------------------------------------------------
+## base R's read.csv/read.table does NOT promote an unnamed leading column
+## to row names (tested in R 4.3.1: quoted/unquoted, with/without header,
+## the X column is kept as data).  Input CSVs in the standard layout put
+## the feature/sample IDs in the first column with an EMPTY header cell,
+## which read.csv reads back as a character column named "" (with
+## check.names=FALSE) or "X" (with check.names=TRUE).  This helper
+## repairs that: a leading character column with an empty/"X" name, no
+## NAs and no duplicates, becomes the row names.
+vilon_promote_rownames <- function(d) {
+  if (is.data.frame(d) && ncol(d) >= 2 &&
+      (identical(colnames(d)[1], "X") || identical(colnames(d)[1], "")) &&
+      is.character(d[[1]]) &&
+      !any(is.na(d[[1]])) && !anyDuplicated(d[[1]])) {
+    rownames(d) <- as.character(d[[1]])
+    d[[1]] <- NULL
+  }
+  d
+}
