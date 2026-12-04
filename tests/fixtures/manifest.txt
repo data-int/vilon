@@ -1,0 +1,6 @@
+source=scratch/tcga_datasets/rnaseq.meth.cnvsnp.T.comPatients.THCA.rda
+src_md5=650f9c0bcefb87c6005bbf967e7558ca
+n_pat=8
+n_gen=500
+k_go=300
+k_kegg=40

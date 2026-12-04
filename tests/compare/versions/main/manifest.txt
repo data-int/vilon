@@ -1,0 +1,21 @@
+name=main
+source=/bi/gap/work/dkreil/EPU25/vilon
+git_head=85d28b83fae4c28d4fb3c8566a55f51872c290d4 2022-12-03 Create alt.step1_getData.ViLoN.R
+git_dirty_lines=8
+captured=2026-12-03T12:02:48
+
+# md5  file
+046d62259783b8e564734a2d367bec9f literature/tcga_cell14_clinRiskRes.txt
+b26966a633fa01e6766b52d36f06c1ec LRAcluster/R/binary.R
+2d464c3628a19380de47d3a665a624b2 LRAcluster/R/gaussian.R
+e76e3105f50cc30e692228d8b4804c40 LRAcluster/R/LRAcluster.func.R
+b432aaa9bcb1d76bde20d6cb955f54e5 LRAcluster/R/LRAcluster.R
+c1a02236fd87844c2d1c9989a4946768 LRAcluster/R/na.R
+81ee6a626befaff2aae9e4428c7a0a37 LRAcluster/R/poisson.R
+42f9ec97d996c870640dba6739456655 LRAcluster/step4_LRAcluster.R
+03f8e57255c81456a6784c56f5a7e630 step2_normData.ViLoN.R
+ccc0c0d4c968ad82b32f2afce095a952 step3_genBPGs.ViLoN.py
+a5c11a37e19fb0e72e510a1d56bf21d4 step4_SNF.R
+67c24f0ab7c1dbd5f0f2cc88f6525c52 step4_ViLoN.R
+4bb3e1a3d6c8fd8e00df34a8ba270151 step5_genFigs.R
+ac60cd4c332f91854b0e9325fb271dbe tools/genBPGs.pl

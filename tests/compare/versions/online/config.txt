@@ -1,0 +1,8 @@
+online.kmin	2
+online.kmax	9
+online.pmodel	1
+online.ppairwise	0.05
+online.coxfor	all
+online.kmfor	best
+online.snf	snf
+online.lra	

@@ -1,0 +1,24 @@
+name=online
+source=/bi/gap/work/dkreil/EPU25/vilon/vilon.online
+git_head=2cdf0ea52a336d8fe852bea676eff934cdaec323 2023-01-31 now getting most params from the files in the zip input and config.txt
+git_dirty_lines=26
+captured=2026-12-03T12:02:49
+
+# md5  file
+cbd4208ba45ce9003120c0bbd23465a1 config.txt
+046d62259783b8e564734a2d367bec9f literature/tcga_cell14_clinRiskRes.txt
+b26966a633fa01e6766b52d36f06c1ec LRAcluster/R/binary.R
+2d464c3628a19380de47d3a665a624b2 LRAcluster/R/gaussian.R
+e76e3105f50cc30e692228d8b4804c40 LRAcluster/R/LRAcluster.func.R
+b432aaa9bcb1d76bde20d6cb955f54e5 LRAcluster/R/LRAcluster.R
+c1a02236fd87844c2d1c9989a4946768 LRAcluster/R/na.R
+81ee6a626befaff2aae9e4428c7a0a37 LRAcluster/R/poisson.R
+1c42b8c87ef3c4ae90a592099ac4d3f9 LRAcluster/step4_LRAcluster.R
+0d6f287012422538ec09a83aaf2c3789 new.step1_readData.ViLoN.R
+10ec8a8893c0aac9103e78f205e87fe3 orig.step2_normData.ViLoN.R
+6d68eb8d9af68dac80c25c1b0759984a step2_normData.ViLoN.R
+0738902fda733329e45ba6f1c5d46868 step3_genBPGs.ViLoN.py
+d42a5cba3dccea882766a7d9fd9df288 step4_SNF.R
+b5d6ad8b032fa7ee1b818895a4967ceb step4_ViLoN.R
+d41b31ed779648c96c29b9285c127211 step5_genFigs.R
+ac60cd4c332f91854b0e9325fb271dbe tools/genBPGs.pl
