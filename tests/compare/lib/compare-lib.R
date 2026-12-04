@@ -55,9 +55,26 @@ CMP_NUM_ENV <- c(OPENBLAS_NUM_THREADS = "1", OMP_NUM_THREADS = "1",
                  MKL_NUM_THREADS = "1", VECLIB_MAXIMUM_THREADS = "1",
                  NUMEXPR_NUM_THREADS = "1")
 
-cmp_run_cmd <- function(wd, cmd, err_file = NULL) {
-  prefix <- paste(paste0(names(CMP_NUM_ENV), "=", unname(CMP_NUM_ENV)),
-                  collapse = " ")
+## Pinned R library for the frozen step scripts: coxphf 1.13.1 (the version
+## current at the 2023 production runs).  coxphf 1.13.4 (the installed
+## 2026 release) indexes linear.predictors with as.numeric(rownames(data)),
+## which errors on the scripts' barcode rownames ("NAs are not allowed in
+## subscripted assignments", surfaced as a "NAs introduced by coercion"
+## warning that options(warn=2) turns into an error) -- so 1.13.4 makes
+## every cox fit a try-error in BOTH frozen versions.  1.13.1/1.13.3 have
+## no such indexing.
+CMP_RLIB <- Sys.getenv("VILON_CMP_RLIB",
+                       "/bi/gap/scratch/dkreil/dot.local/share/opencode/vilon-rlib")
+CMP_NUM_ENV <- c(CMP_NUM_ENV, R_LIBS_USER = CMP_RLIB)
+
+cmp_run_cmd <- function(wd, cmd, err_file = NULL, extra_env = NULL) {
+  envs <- c(CMP_NUM_ENV, if (!is.null(extra_env)) extra_env)
+  ## NOTE: bare `VAR=value` assignments are NOT exported to child processes;
+  ## they must be `export`ed or the Rscript/perl processes never see them
+  ## (this silently voided the coxphf pin / BLAS pin / TEST_NONSIGNIF flag
+  ## until fixed on 2026-12-04)
+  prefix <- paste0("export ",
+                   paste(paste0(names(envs), "=", unname(envs)), collapse = " "))
   full <- paste0(prefix, " && cd ", shQuote(wd), " && ", cmd)
   if (!is.null(err_file)) full <- paste0(full, " 2> ", shQuote(err_file))
   invisible(system(full, wait = TRUE))
@@ -96,10 +113,16 @@ cmp_versions <- function(root = cmp_repo_root()) {
 # ---------------------------------------------------------------------------
 cmp_cases <- function() {
   ok6 <- setNames(rep("ok", 6), CMP_STEPS)
-  ## NOTE (characterized, 2026-12-04): the toy fixture has 8 patients and
-  ## ZERO survival events (all alive, vitalstatus=0).  Both source versions
-  ## request up to 9 clusters on the 8 patients and K=20 SNF neighbours, so
-  ## every step-4 variant crashes on this fixture (root causes observed):
+  ## The primary cases use thca_toy_24 (24 patients = all 16 deaths +
+  ## first 8 alive; 500/480/420 features per type, deliberately unequal so
+  ## online's LRAcluster sapply() returns a list): n=24 >= K+1=21 (the
+  ## frozen scripts' SNF neighbour count) and >= 9 (their max cluster
+  ## count), and 16 survival events keep the cox models non-degenerate.
+  ## Both source versions run end-to-end on these cases.
+  ##
+  ## NOTE (characterized): the tiny case keeps the old 8-patient
+  ## zero-event uniform-shape fixture.  There, EVERY step-4 variant of
+  ## BOTH source versions crashes (root causes observed):
   ##  - step4a: final patient SBM loop (cns 2:9; main hard-coded, online
   ##            kmin:kmax) -> BM_gaussian(explore_min=max=9) on the 8x8
   ##            patient matrix -> blockmodelskmeans:
@@ -118,54 +141,58 @@ cmp_cases <- function() {
   ##            then crashes on the degenerate zero-event stats
   ##            ("strsplit(d$grSize, ...) : non-character argument" /
   ##            "d$id <- seq(NROW(d))" coercion) -- latent bug the merged
-  ##            version must fix.  online/noclin step5 is a clean no-op.
+  ##            version must fix.
   ## Secondary zero-event symptom in all three step-4 scripts: coxphf warns
-  ## "NAs introduced by coercion" which options(warn=2) converts to an error;
-  ## the call is wrapped in try(), so it degrades the stats tables but does
-  ## not by itself stop the scripts.
-  ## only online/noclin is a clean all-ok run (no clinical -> no survival
-  ## analysis -> no degenerate cox; stratification still hits cn=9? no:
-  ## without clinicalData the online step4 scripts skip the survival block
-  ## and step5 is a no-op).
+  ## "NAs introduced by coercion" which options(warn=2) converts to an
+  ## error; the call is wrapped in try(), so it degrades the stats tables
+  ## but does not by itself stop the scripts.
   ## The merged version is expected to be robust to n < kmax (clamp the
-  ## cluster range) and to K > n (documented in the merge report); its
-  ## expectations are filled in once the merged snapshot exists.
+  ## cluster range), to K > n, and to zero events -- the tiny case is its
+  ## acceptance test (expect merged = all ok).
   step45_fail <- c(step4a = "fail", step4b = "fail", step4c = "fail",
                    step5 = "fail")
   list(
     "3type" = list(
-      fixture = "thca_toy_8x500.rda", drop = NULL,
+      fixture = "thca_toy_24.rda", drop = NULL,
       types = c("rnaseq", "meth", "cnvsnp"),
       has_clinical = TRUE,
-      expect = list(main   = c(step2 = "ok", step3 = "ok", step45_fail),
-                    online = c(step2 = "ok", step3 = "ok", step45_fail),
-                    merged = c(step2 = "ok", step3 = "ok", step45_fail))),
+      expect = list(main = ok6, online = ok6, merged = ok6)),
     "2type" = list(
-      fixture = "thca_toy_8x500.rnaseq.cnvsnp.rda", drop = NULL,
+      fixture = "thca_toy_24.rnaseq.cnvsnp.rda", drop = NULL,
       types = c("rnaseq", "cnvsnp"),
       has_clinical = TRUE,
       # main hard-codes 3 types + THCA: step2 rejects the input (documented
-      # pre-refactor limitation); step3/step4a skip (no upstream artifacts);
-      # the rest attempt to run and fail on the hard-coded filename
+      # pre-refactor limitation; the merge fixes it); step3/step4a skip
+      # (no upstream artifacts); the rest fail on the hard-coded filename
       expect = list(
         main   = c(step2 = "fail", step3 = "skip", step4a = "skip",
                    step4b = "fail", step4c = "fail", step5 = "fail"),
-        online = c(step2 = "ok", step3 = "ok", step45_fail),
-        merged = c(step2 = "ok", step3 = "ok", step45_fail))),
+        online = ok6,
+        merged = ok6)),
     "noclin" = list(
-      fixture = "thca_toy_8x500.rda", drop = "clinicalData",
+      fixture = "thca_toy_24.rda", drop = "clinicalData",
       types = c("rnaseq", "meth", "cnvsnp"),
       has_clinical = FALSE,
-      # main requires clinical data in every step 4/5 (fails at
-      # `clinicalData` lookup); online made clinical optional: the
-      # stratification still runs (and still hits the small-n crashes in
-      # step4a/b), but without survival analysis step5 is a clean no-op.
-      # online step4c fails even earlier: sapply over identically-shaped
-      # type matrices returns a 3-D array, and LRAcluster() demands a list
-      # (latent online bug; in production the type dimensions differ).
+      # main requires clinical data in every step 4/5 (fails at the
+      # clinicalData lookup); online made clinical optional:
+      # stratification still runs, step5 is a clean no-op
       expect = list(
         main   = c(step2 = "ok", step3 = "ok", step4a = "fail",
                    step4b = "fail", step4c = "fail", step5 = "fail"),
+        online = ok6,
+        merged = ok6)),
+    "tiny" = list(
+      fixture = "thca_toy_8x500.rda", drop = NULL,
+      types = c("rnaseq", "meth", "cnvsnp"),
+      has_clinical = TRUE,
+      # 8 patients, zero events, uniform shapes: every step-4 variant of
+      # both source versions crashes (see NOTE above); the merged version
+      # must run all steps cleanly (clamped cluster range, K <= n-1,
+      # zero-event handling).  online step5 is ok: the step-4 crashes mean
+      # no stats rda survives, so the (shimmed) "no significant model
+      # found" no-op path runs cleanly instead of the frozen $-on-NA crash.
+      expect = list(
+        main   = c(step2 = "ok", step3 = "ok", step45_fail),
         online = c(step2 = "ok", step3 = "ok", step4a = "fail",
                    step4b = "fail", step4c = "fail", step5 = "ok"),
         merged = ok6))
@@ -272,21 +299,28 @@ cmp_materialize <- function(case_id, case_spec, ver, cd) {
 }
 
 ## hash of everything that feeds any step of this (case, version): snapshot
-## manifest + fixture + case id + seed + R version + layout + materialize
-## generation (bump MAT_GEN whenever cmp_materialize logic changes, to
-## invalidate memoized case dirs silently holding stale inputs)
-MAT_GEN <- "1"
+## manifest + fixture + case id + seed + R version + layout + pinned lib +
+## materialize/patch/run-env generation (bump MAT_GEN whenever
+## cmp_materialize, the cmp_patch step5-shim, or the cmp_run_cmd env
+## prefix changes, to invalidate memoized case dirs silently holding
+## stale inputs)
+MAT_GEN <- "3"
 cmp_case_hash <- function(case_id, case_spec, ver) {
   fx <- file.path(cmp_repo_root(), "tests", "fixtures", case_spec$fixture)
   paste(cmp_md5_files(file.path(ver$src, "manifest.txt")),
         cmp_md5_files(fx),
-        case_id, CMP_SEED, R.version.string, ver$layout, MAT_GEN, sep = "|")
+        case_id, CMP_SEED, R.version.string, ver$layout, MAT_GEN,
+        CMP_RLIB, sep = "|")
 }
 
-## materialize only when needed (keeps step memoization intact on re-runs)
+## materialize only when needed (keeps step memoization intact on re-runs).
+## `force` re-runs the STEPS but never re-materializes: the materialized
+## inputs are a pure function of the case hash, so an existing same-hash
+## dir is always safe to reuse (wiping it destroys the other steps'
+## outputs -- fatal for --steps subset runs).
 cmp_ensure_case_dir <- function(case_id, case_spec, ver, cd, force = FALSE) {
   h <- cmp_case_hash(case_id, case_spec, ver)
-  if (!force && dir.exists(cd) && file.exists(file.path(cd, "CASE_HASH")) &&
+  if (dir.exists(cd) && file.exists(file.path(cd, "CASE_HASH")) &&
       identical(trimws(readLines(file.path(cd, "CASE_HASH"), n = 1)), h))
     return(invisible(cd))
   cmp_materialize(case_id, case_spec, ver, cd)
@@ -349,6 +383,96 @@ CMP_SEQ_BACKEND_SRC <- c(
 # Copy a script into <cd>/patched/ with the parallel backend replaced by the
 # deterministic sequential one.  Anchor: every registerDoMC(...) call must
 # occur at most once per script; anything else is left untouched.
+## -- step5 robustness shim ----------------------------------------------------
+## The frozen step5 cannot complete with clinical data as shipped:
+##  - online: `if(!is.na(dd))` -- is.na() on a data.frame returns a matrix,
+##    so the if() test errors ("condition has length > 1") whenever dd is a
+##    data.frame, i.e. in EVERY world where models were found.  The "No
+##    significant model found" no-op is only reachable via an accidental
+##    rbind error that discards real results.  (Production evidence: the
+##    2023 run left no step5 artifacts at all.)
+##  - online: d is NA (all stats tables NULL) -> `$` on an atomic scalar at
+##    `d$id<-seq(NROW(d))`.
+##  - online: the second rbind mixes per-method dd subsets (15 columns)
+##    with the untouched full stats tables (19 columns) -> rbind error, or
+##    a mixed-column frame whose q.model is NA.
+##  - main: `max(dd$id)` on the empty post-filter set -> warning promoted
+##    to an error under the scripts' options(warn=2).
+##  - both: `100*max(ddd$absHR)+1` and the "best model" points() on the
+##    empty frame (same warn=2 / NULL traps).
+## The shim makes each degenerate path do what the surrounding code clearly
+## intends (no-op marker / literature-only table / empty plot) so the
+## scripts run end-to-end.  In addition, when the script's significance
+## filter would drop EVERY row (main: no model beats the hard-coded
+## q<0.05; online: nothing beats online.pmodel), the harness exports
+## CMP_TEST_NONSIGNIF=1 and the filter is bypassed, so the result block
+## (table + KM + plot) still EXECUTES on whatever rows exist instead of
+## being skipped.
+## Frozen snapshot files are never modified: edits apply to the per-run
+## `patched/` copy only (next to the registerDoMC determinism patch), and
+## every edit asserts its target line(s) occur exactly once -- it fails
+## loudly if the frozen source ever changes.
+CMP_STEP5_SHIM <- list(
+  main = list(
+    list(pat = "dd <- dd[as.numeric(dd$q.model) < 0.05,]",
+         rep = "dd <- dd[as.numeric(dd$q.model) < 0.05 | Sys.getenv(\"CMP_TEST_NONSIGNIF\") == \"1\",]",
+         why = "TEST_NONSIGNIF: run the result block even when no model beats q<0.05"),
+    list(pat = "litProd$id <- c((max(dd$id)+1):((max(dd$id))+length(litProd$model)))",
+         rep = "litProd$id <- c((max(c(0, dd$id))+1):((max(c(0, dd$id)))+length(litProd$model)))",
+         why = "max() on the empty post-filter set (warn=2 trap)"),
+    list(pat = "ymax<-100*max(ddd$absHR)+1;",
+         rep = "ymax<-100*max(c(0, ddd$absHR))+1;",
+         why = "max() on the empty frame (warn=2 trap)"),
+    list(pat = "points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
+         rep = "if (length(ddd)) points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
+         why = "points() on NULL when ddd is empty")),
+  online = list(
+    list(pat = "d$id<-seq(NROW(d));",
+         rep = "if (is.data.frame(d)) { d$id<-seq(NROW(d));",
+         why = "d is NA when all stats tables are NULL ($ on atomic)"),
+    list(pat = "dd$p<-as.numeric(unlist(strsplit(d$pFacs,\", \")))",
+         rep = "dd$p<-as.numeric(unlist(strsplit(d$pFacs,\", \"))) } else dd <- NULL",
+         why = "close the d-guard; dd <- NULL when there is no d"),
+    list(pat = c("if (length(adjusted.res)>1){",
+                 "do.call(rbind,adjusted.res)",
+                 "}else{",
+                 "adjusted.res[[1]]",
+                 "}"),
+         rep = c("adj <- adjusted.res[unique(dd$met)];",
+                 "if (length(adj) > 1){ do.call(rbind, adj)",
+                 "}else if (length(adj) == 1){",
+                 "adj[[1]]",
+                 "}"),
+         why = "rbind only the per-method adjusted subsets (the 15-col vs 19-col rbind errors)"),
+    list(pat = "if(!is.na(dd)){",
+         rep = "if (is.data.frame(dd) && nrow(dd) > 0){",
+         why = "is.na() on a data.frame is a matrix -> if() errors (the fatal latent bug)"),
+    list(pat = "dd <- dd[as.numeric(dd$q.model) < as.numeric(cfgTable$online.pmodel),]",
+         rep = "dd <- dd[as.numeric(dd$q.model) < as.numeric(cfgTable$online.pmodel) | Sys.getenv(\"CMP_TEST_NONSIGNIF\") == \"1\",]",
+         why = "TEST_NONSIGNIF: run the result block even when nothing beats pmodel"),
+    list(pat = "ymax<-100*max(ddd$absHR)+1;",
+         rep = "ymax<-100*max(c(0, ddd$absHR))+1;",
+         why = "max() on the empty frame (warn=2 trap)"),
+    list(pat = "points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
+         rep = "if (length(ddd)) points(x=(ddd.best$grSize/ddd.best$fullSize*100), y=(100*(ddd.best$absHR-1)),",
+         why = "points() on NULL when ddd is empty"))
+)
+
+cmp_apply_shim <- function(txt, layout, script_rel) {
+  for (e in CMP_STEP5_SHIM[[layout]]) {
+    pats <- trimws(e$pat)
+    idxs <- which(vapply(seq_along(txt), function(i) {
+      if (i + length(pats) - 1 > length(txt)) return(FALSE)
+      all(trimws(txt[i:(i + length(pats) - 1)]) == pats)
+    }, logical(1)))
+    if (length(idxs) != 1)
+      stop("cmp_patch: step5 shim target not found exactly once in ",
+           script_rel, " (", layout, "): [", e$why, "] ", e$pat[1])
+    for (k in seq_along(pats)) txt[idxs + k - 1] <- e$rep[k]
+  }
+  txt
+}
+
 cmp_patch <- function(script_rel, ver, cd) {
   src <- file.path(ver$src, script_rel)
   txt <- readLines(src, warn = FALSE)
@@ -357,6 +481,8 @@ cmp_patch <- function(script_rel, ver, cd) {
     stop("cmp_patch: multiple registerDoMC calls in ", script_rel)
   if (length(idx) == 1)
     txt <- append(txt[-idx], CMP_SEQ_BACKEND_SRC, after = idx - 1)
+  if (basename(script_rel) == "step5_genFigs.R")
+    txt <- cmp_apply_shim(txt, ver$layout, script_rel)
   dir.create(file.path(cd, "patched"), showWarnings = FALSE)
   out <- file.path(cd, "patched", script_rel)
   dir.create(dirname(out), recursive = TRUE, showWarnings = FALSE)
@@ -366,12 +492,13 @@ cmp_patch <- function(script_rel, ver, cd) {
 
 ## runs an R script with the determinism pin (seed + sequential backend via
 ## the patched copy); throws on non-zero exit, returns "ok" invisibly
-cmp_run_rscript <- function(cd, script, err_file, xvfb = FALSE) {
+cmp_run_rscript <- function(cd, script, err_file, xvfb = FALSE,
+                            extra_env = NULL) {
   cmd <- paste0("Rscript -e ", shQuote(
     paste0("set.seed(", CMP_SEED, "); source(", shQuote(script), ")")),
     " > ", shQuote(file.path(cd, paste0(basename(err_file), ".out"))))
   if (xvfb && nzchar(Sys.which("xvfb-run"))) cmd <- paste0("xvfb-run -a ", cmd)
-  st <- cmp_run_cmd(cd, cmd, err_file)
+  st <- cmp_run_cmd(cd, cmd, err_file, extra_env = extra_env)
   if (st != 0) {
     err <- readLines(err_file, warn = FALSE)
     ## keep the meaningful tail: drop package-load chatter so the actual
@@ -444,10 +571,42 @@ cmp_run_step4c <- function(case_id, case_spec, ver, cd) {
   cmp_run_rscript(wd, p, file.path(cd, "step4c.err"))
 }
 
+## Whether the frozen significance filter would drop EVERYTHING, i.e. the
+## result block would run on an empty set.  Mirrors each script's filter:
+##  - main:   dd rows with q.model < 0.05 (hard-coded)
+##  - online: dd rows with q.model < cfgTable$online.pmodel
+## dd rows exist only for stats rows with a non-empty log2HRs (nSig >= 1)
+## and inherit q.model = the stats row's q.  The harness exports
+## CMP_TEST_NONSIGNIF=1 in this situation so the block still executes.
+cmp_step5_filter_empty <- function(ver, cd) {
+  thr <- if (ver$layout == "main") 0.05 else {
+    m <- file.path(cd, "meta.T.comPatients.vilon.online.rda")
+    if (!file.exists(m)) 0.05 else {
+      e <- new.env(); load(m, envir = e)
+      as.numeric(e$cfgTable[1, "online.pmodel"])
+    }
+  }
+  for (f in list.files(cd, pattern = "-int\\.[A-Za-z]+\\.Rda$")) {
+    e <- new.env(); load(file.path(cd, f), envir = e)
+    st <- if (exists("stats", envir = e, inherits = FALSE))
+      get("stats", envir = e) else NULL
+    if (is.data.frame(st) && nrow(st) > 0 &&
+        any(nzchar(as.character(st$log2HRs)) &
+            suppressWarnings(as.numeric(st$q)) < thr)) return(FALSE)
+  }
+  TRUE
+}
+
 cmp_run_step5 <- function(case_id, case_spec, ver, cd) {
   p <- cmp_patch("step5_genFigs.R", ver, cd)
+  ## TEST_NONSIGNIF backstop: the frozen scripts drop every result unless a
+  ## model clears its significance filter, so on a fixture where nothing
+  ## clears it the result block (table + KM + plot) would never execute.
+  ## When the filter would drop everything, export the flag so the block
+  ## still runs on whatever rows exist.
+  env <- c(CMP_TEST_NONSIGNIF = if (cmp_step5_filter_empty(ver, cd)) "1" else "0")
   cmp_run_rscript(cd, p, file.path(cd, "step5.err"),
-                  xvfb = (ver$layout == "main"))
+                  xvfb = (ver$layout == "main"), extra_env = env)
 }
 
 CMP_RUNNERS <- list(
@@ -640,10 +799,14 @@ cmp_bpg_equal <- function(a, b, tol = CMP_TOL) {
 cmp_stats_tables <- function(a, b, n_pat, tol = CMP_TOL) {
   inv <- function(st) {
     problems <- character()
-    if (!all(st$p >= 0 & st$p <= 1)) problems <- c(problems, "p outside [0,1]")
-    if (all(!is.na(st$q)) && !all(st[q <- !is.na(st$q)]$q >= 0 & st[q] <= 1))
+    ## p and q are stored as character in some tables; coerce before testing
+    pp <- suppressWarnings(as.numeric(st$p))
+    if (any(!is.na(pp) & (pp < 0 | pp > 1))) problems <- c(problems, "p outside [0,1]")
+    qq <- suppressWarnings(as.numeric(st$q))
+    if (all(!is.na(qq)) && any(qq < 0 | qq > 1))
       problems <- c(problems, "q outside [0,1]")
-    if (!all(st$cn %% 1 == 0)) problems <- c(problems, "non-integer cn")
+    if (!all(suppressWarnings(as.numeric(st$cn)) %% 1 == 0))
+      problems <- c(problems, "non-integer cn")
     if (!is.null(st$fullSize) && any(st$fullSize != n_pat))
       problems <- c(problems, "fullSize != n_patients")
     problems

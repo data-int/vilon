@@ -32,10 +32,12 @@ Outputs (gitignored scratch, under `tests/compare/run/`):
 
 **Exit code 0** iff (a) every (case, version, step) outcome matches the
 case's expectation and (b) every step2/step3 artifact comparison where
-both sides succeeded is equal.  The harness itself never "fixes" a version:
-expectations encode *characterized behavior of the frozen sources*; the
-`merged` row encodes *desired post-merge behavior* (filled in as the merge
-lands).
+both sides succeeded is equal.  Expectations encode *characterized behavior
+of the frozen sources*; the `merged` row encodes *desired post-merge
+behavior* (filled in as the merge lands).  The only place the harness
+reaches into the frozen scripts is the documented **step5 robustness shim**
+(see "How it works") — without it the frozen step5 cannot complete on any
+fixture with clinical data at all.
 
 ## Versions
 
@@ -58,17 +60,33 @@ inputs), (2) set its expectation rows, (3) run
 
 | case | fixture | types | clinical | purpose |
 |------|---------|-------|----------|---------|
-| `3type`  | `thca_toy_8x500.rda`            | rnaseq, meth, cnvsnp | yes | full pipeline |
-| `2type`  | `thca_toy_8x500.rnaseq.cnvsnp.rda` | rnaseq, cnvsnp        | yes | type-set flexibility (main hard-codes 3 types) |
-| `noclin` | `thca_toy_8x500.rda` (clinicalData dropped) | all 3 | **no** | optional clinical (online made it optional) |
+| `3type`  | `thca_toy_24.rda`                  | rnaseq(500), meth(480), cnvsnp(420) | yes  | full pipeline, both source versions run end-to-end |
+| `2type`  | `thca_toy_24.rnaseq.cnvsnp.rda`    | rnaseq(500), cnvsnp(420)             | yes  | type-set flexibility (main hard-codes 3 types — its one documented failure) |
+| `noclin` | `thca_toy_24.rda` (clinicalData dropped) | all 3 | **no** | optional clinical (online made it optional; main requires it) |
+| `tiny`   | `thca_toy_8x500.rda`               | all 3 (500 each)                     | yes  | degenerate case: 8 patients, zero events — every step-4 variant of both source versions crashes (characterized); the merged version must run it cleanly |
 
-The fixture is 8 patients x 500 features, **all patients alive (zero
-survival events)** — deliberately degenerate: it exercises error paths and
-keeps runs in minutes.  Because n=8 < 9 (the scripts' max cluster count)
-and K=20 (the scripts' SNF neighbour count), **every step-4 variant of
-both source versions crashes on it** — characterized in
-`lib/compare-lib.R::cmp_cases()` and in the report appendix.  These are
-properties of the *frozen sources on a small fixture*, not harness bugs.
+The primary fixture is 24 patients (all 16 THCA deaths + first 8 alive),
+**500/480/420 features per type (deliberately unequal)**.  Both choices are
+load-bearing:
+
+* the frozen scripts use SNF `K=20` (needs n ≥ K+1 = 21) and cluster up to
+  `cn=9` (needs n ≥ 9); 16 events keep the cox models non-degenerate so the
+  stats tables (and step5) are non-empty;
+* the per-type feature counts mirror production (where type dimensions
+  differ by orders of magnitude) and avoid the online LRAcluster
+  `sapply`-simplification bug (identical shapes → 3-D array → "the input
+  data must be a list!").
+
+`tests/make_fixture.R` rebuilds everything deterministically from the full
+THCA rda (`scratch/tcga_datasets/`): all deaths + first-sorted alive
+patients to reach `n_pat`, first-sorted genes per type.
+
+The `tiny` case's failures are properties of the *frozen sources on a
+small degenerate fixture* (root causes in
+`lib/compare-lib.R::cmp_cases()` and the report appendix) — not harness
+bugs.  They double as the acceptance test for the merged version's
+robustness fixes (clamp cluster range to n−1, cap K at n−1, handle zero
+events).
 
 ## How it works
 
@@ -88,7 +106,25 @@ properties of the *frozen sources on a small fixture*, not harness bugs.
   installed).  This matters: foreach's no-backend fallback shares one
   environment across iterations, which silently breaks the scripts'
   per-iteration accumulator pattern (`ppList`).  Runs are also prefixed
-  with `set.seed(20261124)` and single-threaded-BLAS env vars.
+  with `set.seed(20261124)` and single-threaded-BLAS env vars.  The env
+  prefix is a shell `export A=1 B=2 &&` — bare `VAR=value &&` assignments
+  are shell-local and **not** exported to the Rscript child, which
+  silently voided the coxphf pin, the BLAS pin and the TEST_NONSIGNIF
+  flag (caught 2026-12-04 by the flag landing on a fixture where the
+  filter should have been bypassed).
+* **Step5 robustness shim** (`cmp_apply_shim` + `CMP_STEP5_SHIM`): the
+  frozen step5 *cannot complete with clinical data as shipped* (see
+  "Characterized bugs" below) — the fatal `if(!is.na(dd))` matrix test,
+  `$` on an NA scalar, a mixed-column rbind, and `max()`-on-empty traps
+  under `options(warn=2)`.  So the per-run `patched/` copy (never the
+  frozen snapshot) gets a handful of surgical line edits that make each
+  degenerate path do what the surrounding code clearly intends (no-op
+  marker / literature-only table / empty plot).  Every edit asserts its
+  target occurs exactly once, so a changed frozen source fails loudly.
+  In addition, when the script's significance filter would drop
+  **every row** the harness exports `CMP_TEST_NONSIGNIF=1` and the filter
+  is bypassed, so the result block (table + KM curves + plot) still
+  *executes* on whatever rows exist instead of being skipped.
 * **Steps**: step2 (R), step3 (perl `tools/genBPGs.pl` directly, bypassing
   snakemake), step4a (ViLoN), step4b (SNF), step4c (LRAcluster), step5
   (under `xvfb-run` for X11 when available).
@@ -106,11 +142,35 @@ properties of the *frozen sources on a small fixture*, not harness bugs.
 
 ## Characterized bugs in the frozen sources (see report appendix)
 
-Small-n crashes (8 patients, both versions): step4a `BM_gaussian` at
-cn=9 (`blockmodelskmeans` eigenvector subscript), step4b
-`affinityMatrix(Dist, K=20)` (subscript), step4c `kmeans(·, 9)` (main) /
-`sapply`→3-D-array-vs-list (online), step5 missing upstream rdas
-(main) / degenerate zero-event stats crash (online).  Zero-event fixture:
+**Step5 cannot complete with clinical data (both versions).**
+Online: `if (!is.na(dd))` — `is.na()` on a data.frame returns a *matrix*,
+so the test errors ("condition has length > 1") whenever `dd` is a data
+frame, i.e. in **every** world where models were found; the "no
+significant model found" no-op is only reachable via an accidental
+mixed-column rbind error, i.e. only in the world where real results get
+discarded.  With all stats NULL, `d` is NA and `d$id<-seq(NROW(d))`
+crashes.  (Production evidence: the 2023 run left **no step5 artifacts**
+— no `significant_model_results.csv`, no `nonesig.txt`, no
+`comparison.png`.)  Main: `max(dd$id)` on the empty post-filter set →
+warning → error under `options(warn=2)` (whenever no model beats the
+hard-coded q<0.05); `100*max(ddd$absHR)+1` hits the same trap on the
+empty frame.  The harness shim (above) makes these degenerate paths
+behave as the surrounding code intends and runs the result block via
+`CMP_TEST_NONSIGNIF` when no model has a significant facet.
+
+Small-n / zero-event crashes (the `tiny` case; 8 patients, both versions):
+step4a `BM_gaussian` at cn=9 (`blockmodelskmeans` eigenvector subscript),
+step4b `affinityMatrix(Dist, K=20)` (subscript), step4c `kmeans(·, 9)`
+(main) / `sapply`→3-D-array-vs-list (online); the resulting missing
+stats rdas make main step5 fail at `load()`, while online step5 takes the
+shimmed no-significant-models no-op (ok).  Zero-event fixture:
 coxphf warns → error under `warn=2`, caught by `try()`.  Plus: online
 last-3-dot-tokens ID parsing, online step4b `fullSize` assuming rnaseqT,
 main step2 positional indexing, step2 tie-break order.
+
+**coxphf version trap:** the step scripts set barcode rownames on the
+survival frame; coxphf ≥ 1.13.4 (the 2026 release) indexes
+`linear.predictors` with `as.numeric(rownames(data))` → "NAs are not
+allowed in subscripted assignments" → every cox fit becomes a try-error in
+*both* versions.  The harness pins coxphf 1.13.1 (the version current at
+the 2023 production runs) via `CMP_RLIB`.
