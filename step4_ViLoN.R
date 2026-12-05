@@ -218,11 +218,15 @@ names(ppClust) <- c(dataTypes)
 
 ## force a specific # of clusterings to make the analysis computable in a
 ## reasonable time; VI can compare groups with different # of clusterings
-## so we just take the best ICL per patient.  The frozen source used
-## minC=2 / maxC=Inf with the config reads commented out; the config
-## values are the original intent (and a finite range, O10).
-minC <- as.numeric(cfgTable$kmin)
-maxC <- as.numeric(cfgTable$kmax)
+## so we just take the best ICL per patient.  This range is an algorithmic
+## constant of the per-patient community detection, NOT the kmin/kmax
+## config (which sets the final patient-patient stratification range
+## below): both frozen versions hardcoded 2/Inf here, and the paper's
+## results were produced with it (repro 2026-12: explore_max=9 instead
+## of Inf changed every patient's community partition and with it the
+## integrated clusters).
+minC <- 2
+maxC <- Inf
 
 for (d in 1:length(dataTypes)) {
 

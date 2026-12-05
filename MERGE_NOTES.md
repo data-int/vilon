@@ -87,6 +87,22 @@ every bug on this list must be fixed in the merged code itself.**
   * `step4_ViLoN.R:129-130,303-304`: explore range `minC:maxC` (2:9) is not
     clamped by `n` → `BM_gaussian(explore_min=max=9)` on 8 patients →
     blockmodelskmeans `vectors[,1:Q] subscript out of bounds`.
+  * **Correction (2026-12, THCA paper-repro):** the PER-PATIENT explore range
+    is an algorithmic constant in both frozen versions (online :129-130,
+    main :92-93: `minC <- 2`, `maxC <- Inf`) — NOT the `kmin`/`kmax` config
+    values.  Merge step 4 wired the config values in; that capped the
+    per-patient SBM explore at k ≤ 9, while production explores to k = 35 on
+    the 186-node KEGG adjacency (ICL monotonically increasing) → every
+    patient's community partition and all integrated clusters drifted
+    (THCA 2-group sizes 297/199 vs production 173/323, ≈ chance-label
+    agreement).  Restored `minC <- 2; maxC <- Inf`.  `explore_max = Inf` is
+    safe for small n: the ascend loop is bounded by split exhaustion
+    (`inits` empty → `Q > length(ICL)` break), not by `explore_max`
+    (blockmodels 1.1.5 `model.R:219-262`); the O10 crash needs
+    `explore_min = 9` forcing 9-block fits on 8 patients, which
+    `explore_min = 2` cannot trigger.  Gate `tiny` case (n = 8) passes.
+    What O10 does clamp: the FINAL patient-patient `cns` range,
+    `min(kmax, n-1)` (step4_ViLoN.R:404-409, same in SNF/LRA).
   * `step4_SNF.R:20-22`: `K = 20` (alpha 0.5, T 10) hard-coded →
     `affinityMatrix` `sortedColumns[,1:K+1] subscript out of bounds` for
     K > n.  The merge parameterizes K/alpha/T from config (defaults
