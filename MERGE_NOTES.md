@@ -147,17 +147,17 @@ every bug on this list must be fixed in the merged code itself.**
 | O2 `$` on NA `d`         | yes (step5)   | ☐ |
 | O3 mixed-col rbind       | yes (step5)   | ☐ |
 | O4 `max()`-on-empty      | yes (step5)   | ☐ |
-| O5 `met`/`meth` typo     | yes (step4 ×3, via `stats$met <- met`) | ☐ |
+| O5 `met`/`meth` typo     | yes (step4 ×3, via `stats$met <- met`) | ✔ |
 | O6 `lracluster`/`lra` KM filename | yes (step5, both KM branches) | ☐ |
-| O7 3-token ID parsing    | no (materializer emulates production dot-names) | ✔ at the source (merged step2 emits no `1t_nt.` token; step4 will parse the patient ID explicitly) |
-| O8 `fullSize` rnaseqT    | no            | ☐ |
-| O9 LRA sapply→array      | no (fixtures use unequal shapes) | ☐ |
-| O10 small-n/zero-event   | no (tiny case = acceptance test for merged) | ☐ |
-| O11 dir.create warn      | no (cosmetic) | ☐ |
+| O7 3-token ID parsing    | no (materializer emulates production dot-names) | ✔ at the source (merged step2 emits no `1t_nt.` token; step4 constructs bpg names exactly / parses no positional tokens) |
+| O8 `fullSize` rnaseqT    | no            | ✔ (fullSize = nPatients) |
+| O9 LRA sapply→array      | no (fixtures use unequal shapes) | ✔ (`lapply`) |
+| O10 small-n/zero-event   | no (tiny case = acceptance test for merged) | ✔ (clamps + explicit no-event slot; test section B) |
+| O11 dir.create warn      | no (cosmetic) | ✔ (`showWarnings=FALSE`) |
 | M1 `max(dd$id)`          | yes (main step5) | ☐ |
 | M2 `points()` on NULL    | yes (main step5) | ☐ |
 | M3 hard-coding           | no (cases 2type/noclin = acceptance tests) | ☐ |
-| E1 coxphf 1.13.4         | yes (env pin `CMP_RLIB`) | ☐ (robustness) |
+| E1 coxphf 1.13.4         | yes (env pin `CMP_RLIB`) | ✔ step4 (`rownames(dat) <- NULL` before coxphf); step5 pending |
 
 ## Merge step 1 (done): config contract + code root
 
@@ -383,6 +383,188 @@ at the repo root so the patched step scripts can source
 `vilon_common.R` (the run dir only carries a symlinked
 `tools/genBPGs.pl` marker, not the preamble).
 
+## Merge step 4 (done): step4 stratification — parameterized + robust
+
+Deliverables: `step4_ViLoN.R`, `step4_SNF.R`,
+`LRAcluster/step4_LRAcluster.R` (all three rewritten),
+`tests/test_step4_stratification.R` (green — 3 sections, ~70 checks:
+24-patient full pipeline step1→4c, 8-patient zero-event acceptance,
+24-patient noclin), plus the `_gene_sets()` CWD-first fix in
+`step3_genBPGs.ViLoN.py` (working-root `data/` wins when BOTH the GO
+and KEGG tables are present there, otherwise code root — so a run
+extracts consistently from one place).
+
+### Invocation
+
+    Rscript step4_ViLoN.R
+    Rscript step4_SNF.R
+    Rscript LRAcluster/step4_LRAcluster.R
+
+All three run FROM the working root (the flat CWD model, as online);
+no CLI arguments.  The preamble is the merged step2 pattern: glob
+exactly ONE `meta.T.comPatients.*.rda` in CWD, take `can` from its
+name, take `dataTypes`/`dataTypesVoom`/`cfgTable` from it and rebuild
+the combined-rda name from `dataTypes`; `Data <- mget(load(cachefile))`
+— name-based access everywhere (M3).
+
+### Toggles
+
+`snf` / `lra` are config choices checked via `vilon_check_choice()`
+right after the meta load: `none` → cat + no-op (frozen gate was
+`cfgTable$online.snf == "snf"`).  ViLoN has no toggle.
+
+### bpg discovery (O7)
+
+No grepl/tail parsing: the file names are constructed exactly as
+`<can>.<type>.<method>.<patient>.prior01` + netSuffix `.bpg`
+(`paste0` — `file.path()` treats `.bpg` as a directory, see Findings),
+the method from `dataTypesVoom` (rnaseq → `limmaTMMVoom`, else
+`scaleLimma`).  The patient set is carried explicitly: `samClinical`
+(all data-matrix columns in the noclin case), cumulatively filtered to
+the patients with a bpg in EVERY type; a hard error names the type
+that has no bpgs at all.  `nPatients` = the final count (feeds the O8
+`fullSize` and the O10 clamps).
+
+### Clinical handling
+
+* Core columns `daystolastfollowup`/`daystodeath`/`vitalstatus` are
+  REQUIRED (hard error); `gender`/`yearstobirth`/`pathologicstage`
+  are soft-NA via `grab()` (SNF/LRA's KM frames need age/stage, ViLoN's
+  KM needs sex; NA is legal).
+* `align_clinical()`: direct `intersect` first; else dash→dot or
+  dot→dash re-keying of the barcodes (whichever matches more wins, a
+  NOTE is printed); else hard error.  The frozen code assumed the
+  names match.
+* noclin: cluster CSVs only — no KM rdas, no stats rda, no cox fits.
+
+### Robustness (O10) + coxfor
+
+* Clamps: `topC <- min(kmax, max(kmin, nPatients - 1))`;
+  `cns <- if (kmin <= topC) kmin:topC else integer(0)`; SNF uses
+  `SNF(distData, min(K, nPatients - 1), T)`; LRA keeps the frozen
+  per-patient SBM explore range (config kmin:kmax).
+* Zero-event: `nevent <- sum(dat$censor)` on the FIT frame;
+  `coxfor != "none" && nevent > 0 && nrow(dat) > 1` → fit
+  (`rownames(dat) <- NULL` first, E1) under `options(warn=2)` +
+  `try(coxphf(...))` (the frozen pattern, kept); else an explicit slot
+  `fits[['int']][[cn]] <- list(try(stop("cox fit skipped: no survival
+  events in the fit set")))` — a try()-compatible error object, so the
+  downstream try()-based stats path works WITHOUT relying on
+  warn=2 → error escalation.
+* `coxfor` (a DEAD key in the frozen online: present in config.txt,
+  never read by any script): `all` = fit cox for every cn (the frozen
+  behavior); `best` = fit all, keep the min-AIC row only (try-errors
+  score Inf; survivors still face pvalThr); `none` = no fits →
+  0-row stats.
+* SNF K/alpha/T from config (`snf.K`/`snf.alpha`/`snf.T`, defaults
+  5/0.5/10 — frozen hard-coded 20/0.5/10).
+* LRA: `lapply` over the types (O9) with `names(data) <- dataTypes`;
+  distribution map rnaseq → poisson, meth/cnvsnp → gaussian; the five
+  `LRAcluster/R/*.R` sources come from `vilon_lra_dir()`.
+
+### Stats table (O5, O8)
+
+* Schema = the frozen 17-col `my.stats` (all character, built via
+  `c()`) + `fullSize` (numeric = nPatients; O8: the frozen read
+  `dim(t(Data$rnaseqT))[1]`, which breaks for any type set without
+  rnaseq) + `meth` (the frozen spelling, kept for compatibility) +
+  `met` (O5: the name step5 actually reads) = 20 cols.
+* ALWAYS saved, even with 0 rows (a 0-row × 20-col data.frame —
+  `save(NULL, ...)` errors); rda name
+  `<can>_<dataTypes>-int.<met>.Rda` (e.g.
+  `THCA_cnvsnp.meth.rnaseq-int.ViLoN.Rda`; `dataTypes` in alphabetical
+  order, as in step1's `dir()`).
+* Every scalar assignment into the frame is `rep(x, nrow(stats))`
+  (a bare scalar into a 0-row data frame errors — see Findings).
+
+### Kept frozen
+
+`set.seed(19340314)` per cn; `x[samData, samData]`; the
+`thrs[[d]][i]` NA no-op threshold pattern (verified safe on R 4.3.1:
+`m[m <= NA] <- 0` is a silent no-op); KM rda names
+`vilon./snf./lra.clusters.<cn>.Rda` and their frame shapes (ViLoN:
+sample,time,censor,status,sex,int,intF; SNF/LRA add age,stage); the
+ViLoN cluster CSV = `write.table(clustering, ...)` with default
+row.names=TRUE (patient rows, V1..Vk + cluster); `pvalThr = pmodel`,
+`probThr = ppairwise`; the `cat(paste(my.stats, ...))` progress lines.
+step4a keeps exactly ONE `registerDoMC(` (the harness determinism
+anchor); SNF/LRA have none.
+
+### Test design (`tests/test_step4_stratification.R`)
+
+Three sections, stages memoized under
+`/tmp/opencode/vilon_step4_test` (done markers; a `VERSION` bump wipes
+them; per-stage logs in `base/logs/`):
+
+* **A — 24-patient full pipeline**: the REAL step1→step2→step3
+  (snakemake)→step4a/b/c on the 24-patient fixture (16 survival
+  events).  Asserts the exact artifact sets (cluster CSVs + KM rdas
+  for k = 2..9 × 3 methods), the CSV content shapes (hard labels in
+  1..k, soft Z in [0,1], sample/int columns), the KM frames (16
+  events; age/stage present) and the stats rdas (20-col schema,
+  fullSize = 24, met = meth, 0 ≤ nSig ≤ cn-1; observed model rows:
+  ViLoN 1, SNF 6, LRA 6).
+* **B — 8-patient zero-event acceptance (O10)**: the all-alive
+  fixture.  cns clamp to 2..7 (no k > n-1); all three steps exit 0;
+  cluster CSVs + KM rdas exactly k = 2..7; stats rdas are 0-row with
+  the full schema (fullSize = 8, met/meth set).
+* **C — 24-patient noclin**: A's workspace minus clinicalData (the
+  combined rda is stripped, the meta's `cfgTable$clinical` set to
+  FALSE, and A's run artifacts + stale C done-markers wiped so C's
+  expected outputs are exactly what C's own runs write).  Cluster
+  CSVs only; no stats rdas, no KM rdas.
+
+The test seeds the gene-set extracts (300 GO × 40 KEGG, md5-verified
+against the harness run data files) into each working root's `data/`
+under the canonical `c5.bp...`/`c2.cp...` names, so the bpg dims and
+the step4a nodeNames agree (40 KEGG names = 40 bpg columns).
+
+### Findings (R 4.3.1 on this box)
+
+* **`file.path()` and leading-dot components**:
+  `file.path("./bpgs/", "stem", ".bpg")` → `"./bpgs/stem/.bpg"` —
+  a last component starting with `.` is treated as a DIRECTORY name,
+  not an extension.  All bpg path construction in step4a uses
+  `paste0`.  (Caught at run time: the bpg existence check returned
+  FALSE for all 72 files.)
+* **`save()` is NSE over `...`**: `save(x = env$x, file = f)` looks up
+  the EXPRESSION as an object name → `objects 'env$x' not found`.
+  Only plain symbols resolve (in the target environment).  For
+  save-the-whole-env use `save(list = ls(env), file = f, envir = env)`.
+* **Scalar assignment into a 0-row data frame errors**:
+  `stats$meth <- "ViLoN"` → `replacement has 1 row, data has 0`.
+  Use `rep("ViLoN", nrow(stats))` (this is what the 0-row stats path
+  hit).
+* **Non-function in call position**: passing an evaluated
+  non-function where a function promise is expected reports
+  `Error in runner() : could not find function "runner"` (NOT
+  "attempt to apply non-function") — pass closures, not call results.
+* **blockmodels 1.1.5 positional semantics**: `res$memberships` and
+  `res$ICL` are unnamed POSITIONAL lists.  With
+  `explore_min = explore_max = cn` the list is filled for k = 1..cn,
+  so frozen main's `[[cn]]` selection is valid; with min ≠ max its
+  length is max−min+1 and the per-patient `which.max(ICL)` positions
+  apply.  Both frozen selection patterns verified against a direct
+  probe.
+* **dataTypes are alphabetical** (step1's `dir()`), so the combined
+  rda's object order (`save(list = ls(env))`) is alphabetical too:
+  for the 3-type set `Data[[1]]` is `cnvsnpT`, never the clinical
+  frame — name-based indexing everywhere (M3, again).
+* **nodeNames resolution** (step4a): the bpg columns are KEGG
+  pathways, so the labels come from
+  `c2.cp.kegg.v6.0.symbols.{ids,tsv}` — CWD `data/` first, code-root
+  fallback; the `.ids` list is preferred, the `.tsv` first column the
+  fallback (a NOTE is printed); hard error with remedy when neither
+  matches the bpg column count.  The repo's full files are consistent
+  (186 = 186 lines).
+
+Harness note (merge step 7): the merged step4 runs from the run dir
+(CWD = outroot, no CLI args) with `VILON_ROOT` exported at the repo
+root; `CMP_SHIM[["merged"]]` stays NULL — no shims in the merged
+copies.  The `tiny` case (8-patient, zero-event) exercises the O10
+path end-to-end on the merged version and `noclin` the CSV-only path —
+both are merged-version acceptance tests.
+
 ## Merge sequence (approved)
 
 1. ~~`config.txt` contract + code root.~~ **done** — `vilon_common.R` +
@@ -392,9 +574,9 @@ at the repo root so the patched step scripts can source
 3. ~~step2/step3: re-parameterized (types from config, name-based
    indexing, `1t_nt.` strip — O7).~~ **done** — see "Merge step 3
    (done)" above.
-4. step4: K/alpha/T from config (defaults 5/0.5/10), cluster range
+4. ~~step4: K/alpha/T from config (defaults 5/0.5/10), cluster range
    `min(kmax, n-1)`, K ≤ n-1, zero-event handling, LRA `lapply` fix (O8, O9,
-   O10), `stats$met` (O5).
+   O10), `stats$met` (O5).~~ **done** — see "Merge step 4 (done)" above.
 5. step5: robust stats path (O1-O6), PNG default, config-driven filter,
    clinical optional.
 6. Drop TCGA/TCGA2STAT; literature benchmark opt-in.

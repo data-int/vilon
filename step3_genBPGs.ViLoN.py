@@ -67,8 +67,23 @@ OUTDIR='bpgs/'
 INFILES = [f for f in listdir(INDIR) if isfile(join(INDIR, f))]
 INFILES = ''.join(INFILES).replace('.P.rnk', ' ').split()
 
-KEGG=join(ROOT, 'data', 'c2.cp.kegg.v6.0.symbols.tsv')
-GO=join(ROOT, 'data', 'c5.bp.v6.0.symbols.tsv')
+def _gene_sets():
+    ## GO/KEGG gene-set tables: the working root's data/ first (the flat
+    ## online model: uploads and the compare harness carry their own
+    ## gene-set extracts there; a user running from the repo root finds
+    ## the repo's own data/ as the CWD, so nothing changes for them),
+    ## the code root's data/ as fallback.  BOTH files come from the same
+    ## place: the bpg dimensions are set by these files, and step4
+    ## resolves its node labels with the same rule.
+    cwd_data = join(os.getcwd(), 'data')
+    go_cwd = join(cwd_data, 'c5.bp.v6.0.symbols.tsv')
+    kegg_cwd = join(cwd_data, 'c2.cp.kegg.v6.0.symbols.tsv')
+    if isfile(go_cwd) and isfile(kegg_cwd):
+        return (go_cwd, kegg_cwd)
+    return (join(ROOT, 'data', 'c5.bp.v6.0.symbols.tsv'),
+            join(ROOT, 'data', 'c2.cp.kegg.v6.0.symbols.tsv'))
+
+GO, KEGG = _gene_sets()
 
 ########################
 ### --- WORKFLOW --- ###

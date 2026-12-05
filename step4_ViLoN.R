@@ -1,67 +1,201 @@
+##########################
+## step4: ViLoN stratification (merged)
+##
+## ViLoN: per-patient pathway-network clustering (SBM on the bpg
+## co-occurrence of KEGG pathways), VI comparison of the community
+## structures, integration over all data types, patient-patient SBM
+## clustering for every k in the configured range, and Firth cox
+## survival tests of the groups.
+##
+## Artifacts (in the working root):
+##     results/integrated_stratification_ViLoN.<k>.clusters.csv
+##     vilon.clusters.<k>.Rda          (clustered clinical data for
+##                                       step5's KM curves; clinical only)
+##     <can>_<dataTypes>-int.ViLoN.Rda  (stats table; clinical only)
+##
+## Usage:
+##     Rscript step4_ViLoN.R
+##
+##   Run FROM the working root (the directory holding the single
+##   meta.T.comPatients.<can>.rda, the combined rda, bpgs/ and data/).
+##   Nothing is hard-coded: the cancer type, the data types, the
+##   clustering range (kmin/kmax, clamped to min(kmax, n-1)), the
+##   significance thresholds (pmodel/ppairwise), the coxfor toggle and
+##   the core count all come from the step1 meta rda.  Clinical data is
+##   optional: without it the stratification still runs (cluster CSVs),
+##   but no KM rdas / stats table are written.
+##
+##   The code root is located via VILON_ROOT or the CWD, see
+##   vilon_common.R.
+##########################
 
 ### load essential packages ###
 library(igraph)                # for graph preprocessing, vi, etc.
 library(blockmodels)           # for SBM methods (instead of Wmixnet; same author)
 
-################################
-### --- start --- CONFIG --- ###
-################################
+## -- shared preamble: code root + config contract --
+source(file.path(Sys.getenv("VILON_ROOT", unset = getwd()), "vilon_common.R"))
 
-### Clinical information
-can <- "THCA"
-dataTypes <- c("rnaseq", "meth", "cnvsnp")
-datDir <- paste0('tmp/',can,'/intermediate_files/')
-file=paste0(datDir, paste(dataTypes, collapse='.'),".T.comPatients.",can,".rda")
-load(file)
+## -- find the step1 meta (one analysis per working dir) --
+metas <- dir(".", pattern = "^meta[.]T[.]comPatients[.][^.]+[.]rda$")
+if (length(metas) != 1)
+    stop("Expected exactly one meta.T.comPatients.*.rda in the working dir ",
+         "(found ", length(metas), ")")
+metafile <- metas[1]
+can <- sub("^meta[.]T[.]comPatients[.]", "", sub("[.]rda$", "", metas[1]))
+cat("Loading", metafile, "\n")
+load(metafile) ## cfgTable, dataTypes, nData, dataTypesVoom
 
-## patients who were alive at time of last check have "daystolastfollowup", dead patients have "daystodeath", "vitalstatus" tells us which is which so we can combine both times
-clinical <- clinicalData
-clinical[is.na(clinical[,"daystolastfollowup"]),"daystolastfollowup"] = clinical[is.na(clinical[,"daystolastfollowup"]),"daystodeath"]
-clinical[clinical[,"gender"]=="male","gender"] = clinical[clinical[,"gender"]=="male","gender"]=1
-clinical[clinical[,"gender"]=="female","gender"] = clinical[clinical[,"gender"]=="female","gender"]=2
-clinical <- data.frame(sample=rownames(clinical),
-                       time=as.numeric(clinical[,"daystolastfollowup"]),
-                       censor=as.numeric(clinical[,"vitalstatus"]),
-                       status=as.numeric(clinical[,"vitalstatus"])+1, # for library(survival) this means: 1=censored, 2=dead
-                       sex=as.numeric(clinical[,"gender"]))
-clinical <- clinical[!is.na(clinical$time),]
-clinical <- clinical[!is.na(clinical$censor),]
-clinical <- clinical[!clinical$time <= 0,]
+cachefile <- paste0(paste(dataTypes, collapse = "."),
+                    ".T.comPatients.", can, ".rda")
+if (!file.exists(cachefile))
+    stop("Combined data file not found: ", cachefile)
+cat("Loading", cachefile, "\n")
+Data <- mget(load(cachefile))
 
-rownames(clinical) <- clinical$sample
-samClinical <- rownames(clinical)
-
-## General params, bipartite graphs ##
-netDir <- paste0('tmp/', can, '/intermediate_files/bpgs/')
-netSuffix <- ".prior01.bpg"            # bipartite graphs of KEGG-GO-KEGG connected via genes
-nodeNames <- read.table("data/c2.cp.kegg.v6.0.symbols.ids", stringsAsFactors=FALSE)[,1]
-
-## Prepare data ##
-# list all the input files (per patient, per data type)
-ver <- ".1t_nt" # 1 tumor patient vs N tumor patients
-allData <- list()
-for (d in dataTypes) {
-
-    i <- which(dataTypes == d)
-    
-    files <- list.files(paste0(netDir, "/"), pattern = paste0(can, ".", d, ".*", ver, ".*", netSuffix)) # for each data type the same patients were used
-    files <- sapply(strsplit(basename(files),netSuffix), function(x) paste(x[1:(length(x)-1)]))  
-    complete <- c()
-    for (nam in samClinical) {
-        complete <- c(complete, files[grepl(nam, files)])
+## -- patients, clinical alignment --
+## The web-server production input used DOT-separated sample names while
+## the standalone CSVs use dash barcodes; align the clinical rows to the
+## data columns by exact name first, with a dash<->dot re-keying
+## fallback (with a note) when the direct match is empty.
+align_clinical <- function(clinical, samAll) {
+    samC <- rownames(clinical)
+    if (length(intersect(samC, samAll)) > 0) {
+        clinical <- clinical[intersect(samC, samAll), , drop = FALSE]
+        return(clinical)
     }
-    files <- complete
-    #patients <- 5
-    #sel <- sample(length(d1Files), patients)
-    sel <- 1:length(files) # in case we want to make a smaller network (e.g., for testing)
-    allData[[i]] <- files[sel] # data types need to be matched via patients
-
+    doted  <- sub("[-]", ".", samC)
+    dashed <- sub("[.]", "-", samC)
+    h1 <- intersect(doted, samAll)
+    h2 <- intersect(dashed, samAll)
+    if (length(h1) >= length(h2) && length(h1) > 0) {
+        keep <- match(h1, doted)
+        clinical <- clinical[keep, , drop = FALSE]
+        rownames(clinical) <- doted[keep]
+        clinical$sample <- doted[keep]
+        cat("NOTE: clinical names matched the data columns only after a ",
+            "dash->dot re-keying (", length(h1), " patients)\n")
+    } else if (length(h2) > 0) {
+        keep <- match(h2, dashed)
+        clinical <- clinical[keep, , drop = FALSE]
+        rownames(clinical) <- dashed[keep]
+        clinical$sample <- dashed[keep]
+        cat("NOTE: clinical names matched the data columns only after a ",
+            "dot->dash re-keying (", length(h2), " patients)\n")
+    } else {
+        stop("No clinical row matches any data column.  Sample names in ",
+             "the clinical data and the data matrices must agree (up to ",
+             "dash/dot differences).")
+    }
+    clinical
 }
-dataTypes <- dataTypes
+
+hasClinical <- "clinicalData" %in% names(Data)
+if (hasClinical) {
+    clinical <- Data$clinicalData
+    for (c in c("daystolastfollowup", "daystodeath", "vitalstatus"))
+        if (!c %in% colnames(clinical))
+            stop("clinical data is missing column '", c, "'")
+    ## patients alive at last check carry daystolastfollowup, dead ones
+    ## daystodeath; vitalstatus tells which is which
+    clinical[is.na(clinical[,"daystolastfollowup"]),"daystolastfollowup"] <-
+        clinical[is.na(clinical[,"daystolastfollowup"]),"daystodeath"]
+    if ("gender" %in% colnames(clinical)) {
+        clinical[clinical[,"gender"]=="male","gender"] <- 1
+        clinical[clinical[,"gender"]=="female","gender"] <- 2
+    }
+    clinical <- data.frame(sample = rownames(clinical),
+                           time   = as.numeric(clinical[,"daystolastfollowup"]),
+                           censor = as.numeric(clinical[,"vitalstatus"]),
+                           status = as.numeric(clinical[,"vitalstatus"]) + 1, # 1=censored, 2=dead
+                           sex    = if ("gender" %in% colnames(clinical))
+                               as.numeric(clinical[,"gender"]) else NA_real_)
+    clinical <- clinical[!is.na(clinical$time), ]
+    clinical <- clinical[!is.na(clinical$censor), ]
+    clinical <- clinical[!clinical$time <= 0, ]
+    rownames(clinical) <- clinical$sample
+    ## name-based column reference: the combined rda's object order is
+    ## ALPHABETICAL (step1 saves via ls()), so Data[[1]] is not a
+    ## reliable data matrix
+    clinical <- align_clinical(clinical,
+                                colnames(Data[[paste0(dataTypes[1], "T")]]))
+    samClinical <- rownames(clinical)
+} else {
+    samClinical <- colnames(Data[[paste0(dataTypes[1], "T")]])
+}
+
+## -- bpg discovery by EXACT constructed name --
+## The frozen versions greped the patient ID into the file list and then
+## parsed the ID back out of the file name (O7: wrong for any ID with
+## dots).  Here the file names are constructed and the patient set is
+## carried explicitly; patients are required to have a bpg in EVERY data
+## type (the frozen code assumed this without checking).
+netDir <- "./bpgs/"
+## paste0, NOT file.path(netDir, stems, ".bpg"): file.path treats a
+## leading-dot component as a DIRECTORY name ("bpgs/stem/.bpg")
+netSuffix <- ".bpg" ## the stems below already end in .prior01
+results <- "./results"
+dir.create(results, recursive = TRUE, showWarnings = FALSE)
+
+methodOf <- function(type)
+    ifelse(dataTypesVoom[[type]] == 1, "limmaTMMVoom", "scaleLimma")
+pats <- samClinical
+allData <- list()
+for (d in seq_along(dataTypes)) {
+    type <- dataTypes[d]
+    stems <- paste0(can, ".", type, ".", methodOf(type), ".", pats,
+                    ".prior01")
+    have <- file.exists(paste0(netDir, stems, netSuffix))
+    pats <- pats[have]
+    stems <- stems[have]
+    if (length(stems) == 0)
+        stop("No bpgs of type '", type, "' for any patient in ", netDir,
+             " (run step3 first)")
+    allData[[d]] <- stems
+}
 names(allData) <- dataTypes
+nPatients <- length(pats) ## O8: fullSize is this common-patient count
+cat("Patients with bpgs in all", length(dataTypes), "data types:",
+    nPatients, "\n")
+
+## -- nodeNames: the pathway labels --
+## bpg = GO terms x KEGG pathways, so the adjacency built from it is
+## pathway x pathway and its dimension must match the number of labels.
+## Resolution mirrors step3's gene-set rule: the working root's data/
+## first, the code root as fallback; the .ids file (pathway name list)
+## is preferred, the .tsv's first column (the names in bpg-column order)
+## is the fallback when the .ids file is missing or inconsistent.
+probeBpg <- paste0(netDir, allData[[1]][1], netSuffix)
+ncolBpg <- ncol(read.table(probeBpg, header = FALSE, nrows = 2))
+idCands <- unique(c(file.path("data", "c2.cp.kegg.v6.0.symbols.ids"),
+                    vilon_data_file("c2.cp.kegg.v6.0.symbols.ids")))
+tsvCands <- unique(c(file.path("data", "c2.cp.kegg.v6.0.symbols.tsv"),
+                     vilon_data_file("c2.cp.kegg.v6.0.symbols.tsv")))
+nodeNames <- NULL
+for (f in idCands) {
+    if (!file.exists(f)) next
+    nn <- read.table(f, stringsAsFactors = FALSE)[, 1]
+    if (length(nn) == ncolBpg) { nodeNames <- nn; break }
+}
+if (is.null(nodeNames))
+    for (f in tsvCands) {
+        if (!file.exists(f)) next
+        nn <- read.table(f, stringsAsFactors = FALSE)[, 1]
+        if (length(nn) == ncolBpg) {
+            cat("NOTE: node names taken from", basename(f), "(the .ids ",
+                "file was missing or inconsistent with the bpg column ",
+                "count)\n")
+            nodeNames <- nn
+            break
+        }
+    }
+if (is.null(nodeNames))
+    stop("Cannot derive ", ncolBpg, " pathway node names: no ",
+         "data/c2.cp.kegg.v6.0.symbols.{ids,tsv} (working root or code ",
+         "root) matches the bpg column count.  Regenerate the bpgs with ",
+         "step3 using the same gene-set files used here.")
 
 ## Set thresholds [OPTIONAL] ##
-# thr for which edges in bpgs to keep
 thrs <- c(rep(list(0), length(dataTypes))) # a thr per each data type
 
 ## BM params ##
@@ -69,17 +203,12 @@ threads <- 1 # more threads do not seem to make the method run faster
 
 ## Parallel execution params ##
 library(foreach)
-library(doMC)                   # backend for running 'foreach' in parallel
-cores <- 30/threads             # change to number of available CPU cores
-registerDoMC(cores)             # register the doMC parallel backend
-
-##############################
-### --- end --- CONFIG --- ###
-##############################
-
-#####################################
-### --- start --- MAIN METHOD --- ###
-#####################################
+library(doMC)
+ncores <- suppressWarnings(as.numeric(cfgTable[["cores"]]))
+if (length(ncores) != 1 || is.na(ncores) || ncores < 1)
+    stop("meta cfgTable has no usable 'cores' value.")
+registerDoMC(ncores)
+cat("Using", ncores, "cores\n")
 
 ### --- Clustering patient networks internally --- ###
 
@@ -87,65 +216,67 @@ registerDoMC(cores)             # register the doMC parallel backend
 ppClust <- rep(list(c()), length(dataTypes))
 names(ppClust) <- c(dataTypes)
 
-## force a specific # of clusterings to make the analysis computable in a reasonable time
-# VI can compare groups with different # of clusterings so we can just take the best ICL per patient
-minC <- 2
-maxC <- Inf # to allow for automated selection
+## force a specific # of clusterings to make the analysis computable in a
+## reasonable time; VI can compare groups with different # of clusterings
+## so we just take the best ICL per patient.  The frozen source used
+## minC=2 / maxC=Inf with the config reads commented out; the config
+## values are the original intent (and a finite range, O10).
+minC <- as.numeric(cfgTable$kmin)
+maxC <- as.numeric(cfgTable$kmax)
 
 for (d in 1:length(dataTypes)) {
-    
-  # select data type
-  data <- allData[[d]]
-  
-  # initiate a df (once - outside of the parallel loop, as it is not saved between parallel instances)
-  ppList <- list()
-  
-  # set the number of patients that need internal clustering
-  iterations <- 1:(length(data))
-  
-  ppClust[[d]] <- foreach(i=iterations) %dopar% { #  for (i in 1:(length(data)-1)) {
 
-    ### first patient ###
-    file <- data[i]
-    p1 <- tail(unlist(strsplit(file, "[.]")), n=1) # id of a patient
-    
-    # create an adjacency matrix from patient's bipartite graph
-    dat1 <- as.matrix(read.table(paste0(netDir, "/", file, netSuffix), sep="\t", head=F, fill=TRUE, stringsAsFactors=FALSE))
-    dat1 <- t(dat1) %*% dat1
-      
-    # remove an edge filtered on a preselected threshold [optional]    
-    thr <- thrs[[d]][i]
-    dat1[dat1 <= thr] <- 0
-    diag(dat1) <- 0 # get rid of self-loops
+    # select data type
+    data <- allData[[d]]
 
-    # logit transform the data to make it analysable under Gaussian distribution
-    # only Gaussian distribution can potentially be applied to our data (wrt its properties)
-    dat1 <- plogis(dat1)
-    diag(dat1) <- 0 # get rid of self-loops
+    # initiate a df (once - outside of the parallel loop, as it is not
+    # saved between parallel instances)
+    ppList <- list()
 
-    # find communities in the first patient
-    res1 <- BM_gaussian(membership_type='SBM', adj=dat1, verbosity=0, autosave='', plotting='', exploration_factor=1.5, explore_min=minC, explore_max=maxC, ncores=threads)
-    res1$estimate()
+    # set the number of patients that need internal clustering
+    iterations <- 1:(length(data))
 
-    # select the optimal number of clusters
-    # if we set a hard minC and maxC, the optimal will be this number
-    selOpt <- which.max(res1$ICL)
-   
-    # select data with the clusters
-    clustering1 <- as.data.frame(res1$memberships[[selOpt]]$Z, row.names=nodeNames)
-    clustering1$cluster <- apply(clustering1, 1, function(x) as.numeric(which.max(x))) # label data point's cluster
-    comm <- clustering1$cluster
-    
-    # save results into a patient-patient network
-    ppList[[p1]] <- comm
-        
-    # make the result final - necessary because of the parallel runs
-    ppList <- ppList
-    
-  } 
+    ppClust[[d]] <- foreach(i=iterations) %dopar% {
+
+        ### first patient ###
+        file <- data[i]
+        p1 <- pats[i] # id of a patient (explicit; no file-name parsing)
+
+        # create an adjacency matrix from patient's bipartite graph
+        dat1 <- as.matrix(read.table(paste0(netDir, "/", file, netSuffix), sep="\t", head=F, fill=TRUE, stringsAsFactors=FALSE))
+        dat1 <- t(dat1) %*% dat1
+
+        # remove an edge filtered on a preselected threshold [optional]
+        thr <- thrs[[d]][i]
+        dat1[dat1 <= thr] <- 0
+        diag(dat1) <- 0 # get rid of self-loops
+
+        # logit transform the data to make it analysable under Gaussian distribution
+        # only Gaussian distribution can potentially be applied to our data (wrt its properties)
+        dat1 <- plogis(dat1)
+        diag(dat1) <- 0 # get rid of self-loops
+
+        # find communities in the first patient
+        res1 <- BM_gaussian(membership_type='SBM', adj=dat1, verbosity=0, autosave='', plotting='', exploration_factor=1.5, explore_min=minC, explore_max=maxC, ncores=threads)
+        res1$estimate()
+
+        # select the optimal number of clusters
+        # if we set a hard minC and maxC, the optimal will be this number
+        selOpt <- which.max(res1$ICL)
+
+        # select data with the clusters
+        clustering1 <- as.data.frame(res1$memberships[[selOpt]]$Z, row.names=nodeNames)
+        clustering1$cluster <- apply(clustering1, 1, function(x) as.numeric(which.max(x))) # label data point's cluster
+        comm <- clustering1$cluster
+
+        # save results into a patient-patient network
+        ppList[[p1]] <- comm
+
+        # make the result final - necessary because of the parallel runs
+        ppList <- ppList
+
+    }
 }
-#save.image()
-
 
 ### --- Comparing clustered patients with each other --- ###
 
@@ -159,60 +290,60 @@ names(ppNet) <- dataTypes
 
 ## run the comparison
 for (d in 1:length(ppClust)) {
-    
+
     data <- ppClust[[d]]
-    
-    # initiate a df (once - outside of the parallel loop, as it is not saved between parallel instances)
+
+    # initiate a df (once - outside of the parallel loop, as it is not
+    # saved between parallel instances)
     ppDf <- df
-    
+
     # set the number of patients (-1) for first loop
     iterations <- 1:(length(data)-1)
-    
+
     ppNet[[names(ppClust[d])]] <- foreach(i=iterations, .combine=rbind) %dopar% {
-        
-### first patient ###
+
+        ### first patient ###
         p1 <- names(data[i][[1]]) # id of a patient
-        
+
         # get the communities
         comm1 <- unlist(data[i][[1]]) ## compare() requires vectors
-        
+
         js <- c((i+1):length(data))
         for (j in js) {
-            
-### next patient to be compared with the previous one ###
+
+            ### next patient to be compared with the previous one ###
             p2 <- names(data[j][[1]]) # id of a patient
-            
+
             # create an adjacency matrix from patient's bipartite graph; filter on a preselected threshold [optionally]
             comm2 <- unlist(data[j][[1]])
-            
+
             # get a metric (distance!) of similarity between the two community structures
             vi <- compare(comm1, comm2, method = "vi")
-            
+
             # save results into a patient-patient network
             ppRow <- data.frame(p1=p1, p2=p2, vi=vi)
             ppDf <- rbind(ppDf, ppRow)
-            
+
         }
-        
+
         # make the result final outside of the loop - because of the parallel runs
         ppDf <- rbind(ppDf)
-        
+
     }
 }
 
-nPatients <- length(allData[[1]])
-
-
 ### --- Integrating patient-patient multi-valued edge --- ###
 
-## average vi over data types to be integrated
-dataInt <- c("rnaseq", "meth")
+## average vi over the data types to be integrated: the merged version
+## integrates ALL data types (online's model; main integrated
+## rnaseq.meth only)
+dataInt <- dataTypes
 
 # initialize integrated data entry with vi from the 1st data type
 ppNet$int <- ppNet[[dataInt[1]]]
 
 # loop through the other data types
-for (d in dataInt[-1]) { 
+for (d in dataInt[-1]) {
     ppNet$int$vi <- ppNet$int$vi + ppNet[[d]]$vi
 }
 
@@ -220,19 +351,18 @@ for (d in dataInt[-1]) {
 ppNet$int$vi <- ppNet$int$vi/length(dataInt)
 
 # from VI calculate a weight, create an adjacency matrix
-#dataSetups <- c(dataTypes, "int")
 dataSetups <- c("int")
 adj <- list()
 for (d in 1:length(dataSetups)) {
     nam <- dataSetups[d]
     dat <- ppNet[[nam]]
-    
+
     # normalize vi (as suggested in the original publication); distance - the smaller the more similar
     dat$nvi <- 1/log(nPatients)*dat$vi
-    
+
     # weight with vi (for clustering with SBM); weight - the larger the more similar
     dat$wnvi <- 1-dat$nvi
-    
+
     # from edge list create undirected graph
     sel <- c('p1','p2','wnvi')
     edge_list <- dat[,sel]
@@ -241,154 +371,195 @@ for (d in 1:length(dataSetups)) {
 
     # set edge weights to values from 'vi' attribute
     A <- as_adjacency_matrix(G, type="both", names=TRUE, sparse=FALSE, attr=attribute)
-    adj[[d]] <- A    
+    adj[[d]] <- A
 }
 names(adj) <- dataSetups
 
-# only use the selected (common) patients for survival analysis
 samData <- colnames(adj$int)
-samAvail <- intersect(samData, samClinical)
-adj <- lapply(adj, function(x) x[samAvail, samAvail])
+adj <- lapply(adj, function(x) x[samData, samData])
 
 ### --- Clustering patients in the patient-patient network --- ###
 
+clustMet <- c("spectrClust", "SBM")[2]
+
 library("survival")
 library("coxphf")
-
 ## methods: SNF (some functions)
 library("SNFtool")
 
-clustMet <- c("spectrClust", "SBM")[2]
-
-dataSel <- dataTypes 
+## coxfor: all = fit cox for every k in the range (the frozen behavior),
+## best = keep only the best-AIC k in the stats table, none = clustering
+## only (no stats rows)
+coxfor <- vilon_check_choice("coxfor", cfgTable$coxfor,
+                             c("all", "best", "none"))
 
 ## don't trust Firth cox when there are warnings
-opt.prev<-options(warn=2);
-fits <- list(int=list());
-cns<-2:9;
-for (cn in cns) {
+opt.prev <- options(warn=2)
+fits <- list(int=list())
 
+kmin <- as.numeric(cfgTable$kmin)
+kmax <- as.numeric(cfgTable$kmax)
+## O10: clamp the cluster range to the patient count (the frozen scripts
+## ran kmin:kmax unclamped and crashed for n < kmax)
+topC <- min(kmax, max(kmin, nPatients - 1))
+cns <- if (kmin <= topC) kmin:topC else integer(0)
+for (cn in cns) {
     patientGroups <- list()
     nodeNames <- rownames(adj$int)
 
-    minC <- cn
-    maxC <- cn
-    for (d in 1:length(dataSetups)) {
+    d <- 1; ## there is only 1 data setup - int
+    nam <- dataSetups[d]
+    dat <- adj[[nam]]
+    set.seed(19340314);
 
-        clinTemplate <- clinical[nodeNames,]
-        nam <- dataSetups[d]
-        dat <- adj[[nam]]
-        
+    if (clustMet == "SBM") {
+        ## group patients using SBM
+        res <- BM_gaussian(membership_type='SBM', adj=dat, verbosity=0, autosave='', plotting='', exploration_factor=1.5, explore_min=cn, explore_max=cn, ncores=threads)
+        res$estimate()
+        ## select the optimal number of clusters
+        selOpt <- cn
+        ## select data with the clusters
+        clustering <- as.data.frame(res$memberships[[selOpt]]$Z, row.names=nodeNames)
+        clustering$cluster <- apply(clustering, 1, function(x) as.numeric(which.max(x))) # label data point's cluster
+        comm <- clustering$cluster
+    }
+    if (clustMet == "spectrClust") {
+        ## group patients using spectral clustering
+        C <- cn
+        comm = spectralClustering(dat, C); # the final subtypes information
+    }
+
+    if (hasClinical) {
         ## nodes are now the patients (previously pathways)
-        nevent <- sum(clinTemplate$censor)
-        if (clustMet == "SBM") {
-            ## group patients using SBM
-            res <- BM_gaussian(membership_type='SBM', adj=dat, verbosity=0, autosave='', plotting='', exploration_factor=1.5, explore_min=minC, explore_max=maxC, ncores=threads)
-            res$estimate()
-            
-            ## select the optimal number of clusters
-            selOpt <- cn
-            
-            ## select data with the clusters
-            clustering <- as.data.frame(res$memberships[[selOpt]]$Z, row.names=nodeNames)
-            clustering$cluster <- apply(clustering, 1, function(x) as.numeric(which.max(x))) # label data point's cluster
-            comm <- clustering$cluster
-        }
-        if (clustMet == "spectrClust") {
-            ## group patients using spectral clustering
-            C <- cn
-            comm = spectralClustering(dat, C);                    # the final subtypes information
-        }
+        clinTemplate <- clinical[nodeNames,]
+
         ## save results into a patient-patient network
-        clinTemplate$group <- comm  
+        clinTemplate$group <- comm
         patientGroups[[d]] <- clinTemplate
+        names(patientGroups) <- dataSetups
+        ## --- Survival analysis --- ##
+        ## compare survival times for the different groups obtained from the clustering
+        clinicalAllData <- patientGroups[[1]][,-dim(patientGroups[[1]])[2]]
+        clinicalAllData[,dataSetups[1]] <- patientGroups[[1]]$group
+
+        ## get data for survival analysis
+        dat <- clinicalAllData[clinicalAllData$time>1, ] # should remove earlier
+
+        ## refactor to the factor with most patients
+        dat$intF <- as.factor(dat$int);
+        maxSam <- which(table(dat$int) == max(table(dat$int)))
+        dat$intF <- relevel(dat$intF, ref=maxSam[1])
+        dat <- dat[!is.na(dat$status), ]
+
+        ## save clustered clinical data for KM curves in step5
+        save(dat, file=paste0("./vilon.clusters.", cn, ".Rda"))
+
+        ## zero-event (or single-patient) cohorts cannot fit a cox model;
+        ## store an explicit try-error slot instead of relying on try()
+        ## to catch a warn=2-escalated coxphf error (O10)
+        nevent <- sum(dat$censor)
+        if (coxfor != "none" && nevent > 0 && nrow(dat) > 1) {
+            rownames(dat) <- NULL # E1: keep barcode rownames out of coxphf
+            fits[['int']][[cn]] <- list(try(coxphf(Surv(time, status)~intF, data=dat)));
+        } else {
+            fits[['int']][[cn]] <- list(try(stop("cox fit skipped: no survival events in the fit set")))
+        }
+        fits[['int']][[cn]][[2]] <- table(dat$intF)
     }
-    names(patientGroups) <- dataSetups
-        
-    ## --- Survival analysis --- ##
-    ## compare survival times for the different groups obtained from the clustering
-    
-    ## add groupings from all data types
-    clinicalAllData <- patientGroups[[1]][,-dim(patientGroups[[1]])[2]]
-    clinicalAllData[,dataSetups[1]] <- patientGroups[[1]]$group
-    #for (d in 2:length(dataSetups)) {
-    #    nam <- dataSetups[d]
-    #    clinicalAllData[,nam] <- patientGroups[[nam]]$group
-    #}
-    
-    ## get data for survival analysis
-    dat <- clinicalAllData[clinicalAllData$time>1,] # should remove earlier
-    
-    ## refactor to the factor with most patients    
-    dat$intF <- as.factor(dat$int);
-    maxSam <- which(table(dat$int) == max(table(dat$int)))
-    dat$intF <- relevel(dat$intF, ref=maxSam[1])
 
-#    save(dat, file=paste0("patientGroups/VLN.", can, ".", paste(dataInt, collapse='.'), ".clusters", cn, ".Rda"))
-    
-    ## run the analyses
-    fits[['int'   ]][[cn]] <- list(try(coxphf(Surv(time, status)~intF, data=dat)));
-    fits[['int'   ]][[cn]][[2]] <- table(dat$intF)
-    
+    write.table(clustering, file=paste0(results, "/integrated_stratification_ViLoN.", cn, ".clusters.csv"), sep=",", dec=".", quote=T)
 }
-options(opt.prev);  ## revert to as before
 
-pvalThr <- 1
-probThr <- 0.05 # for selecting factors
-stats<-NULL;
-for (fn in names(fits)) {
-    myfits<-fits[[fn]][cns];
-    ## calculate the overall pvalue
-    ps<-sapply(myfits,function(fit){
-        f<-fit[[1]];
-        ifelse(inherits(f,"try-error"), NA,
-               (1 - pchisq(2 * diff(f$loglik), f$df)));
-    });
-    ## store the raw p-values
-    pr <- ps
-    ## adjust p-values for multiple testing
-    ps<-p.adjust(ps,method="BH");
-    ## select only significant results
-    sel<-!is.na(ps) & ps<pvalThr;
-    for (fit.n in which(sel)) {
-        fit<-myfits[[fit.n]][[1]];
-        cn<-cns[fit.n];
-        coef.sel<-fit$prob<probThr;
-        coefs<-exp(mean(abs(fit$coef[coef.sel])));
-        gr.sizes <- myfits[[fit.n]][[2]][-1]; # remove the base group (doesn't count towards HRs)
-        gr.base <- myfits[[fit.n]][[2]][1]    # get the size of the base group
-        gr.sig <- as.character(paste(c(paste0("[", gr.base, "]"), gr.sizes[coef.sel]), collapse=', ' ));
-        gr.ave <- round(mean(gr.sizes[coef.sel]), digit=0) # average size of the significant groups, without the base
-        coefs.max <- NA
-        if (length(fit$coef[coef.sel]) > 0) { coefs.max <- exp(max(abs(fit$coef[coef.sel]))) };
-        coefs.p.all <- as.character(paste(fit$prob[coef.sel], collapse=', ' ))
-        coefs.all <- as.character(paste(round(log2(exp((fit$coef[coef.sel]))), digits=2), collapse=', ' ));
-        my.stats<-c(model=     fn,
-                    AIC=       extractAIC(fit)[2],
-                    BIC=       extractAIC(fit,k=log(nevent))[2],
-                    cn=        cn,
-                    facs=      paste(names(fit$coefficients)[coef.sel],collapse=' '),
-                    p=         pr[fit.n],
-                    q=         ps[fit.n],
-                    avgHR=     coefs,
-                    meanLog2HR=log2(coefs),
-                    maxHR=     coefs.max,
-                    maxLog2HR= log2(coefs.max),
-                    log2HRs=   coefs.all,       # need to be log2'ed before as we store them as characters (see above)
-                    grSize=    gr.sig,
-                    grAve=     gr.ave,
-                    nSig=      sum(coef.sel),
-                    pctSig=    sum(coef.sel)/(cn-1),
-                    pFacs=     coefs.p.all
-                    );
-        cat(paste(my.stats,collapse="\t"),"\n");
-        if (is.null(stats)) stats<-data.frame(t(my.stats),stringsAsFactors=FALSE) else stats<-rbind(stats,my.stats);
+if (hasClinical) {
+    options(opt.prev);  ## revert to as before
+
+    pvalThr <- as.numeric(cfgTable$pmodel)
+    probThr <- as.numeric(cfgTable$ppairwise)
+
+    stats <- NULL;
+    for (fn in names(fits)) {
+        myfits <- fits[[fn]][cns];
+        ## calculate the overall pvalue
+        ps <- sapply(myfits, function(fit){
+            f <- fit[[1]];
+            ifelse(inherits(f,"try-error"), NA,
+                   (1 - pchisq(2 * diff(f$loglik), f$df)));
+        });
+        ## store the raw p-values
+        pr <- ps
+        ## adjust p-values for multiple testing
+        ps <- p.adjust(ps, method="BH");
+        ## select only significant results
+        sel <- !is.na(ps) & ps < pvalThr;
+        if (coxfor == "best") {
+            aics <- sapply(myfits, function(fit)
+                if (inherits(fit[[1]], "try-error")) Inf
+                else extractAIC(fit[[1]])[2])
+            bn <- which.min(aics)
+            sel <- if (is.infinite(aics[bn])) logical(0)
+                   else sel & (seq_along(myfits) == bn)
+        }
+        for (fit.n in which(sel)) {
+            fit <- myfits[[fit.n]][[1]];
+            cn <- cns[fit.n];
+            coef.sel <- fit$prob < probThr;
+            coefs <- exp(mean(abs(fit$coef[coef.sel])));
+            gr.sizes <- myfits[[fit.n]][[2]][-1]; # remove the base group (doesn't count towards HRs)
+            gr.base <- myfits[[fit.n]][[2]][1]    # get the size of the base group
+            gr.sig <- as.character(paste(c(paste0("[", gr.base, "]"), gr.sizes[coef.sel]), collapse=', ' ));
+            gr.ave <- round(mean(gr.sizes[coef.sel]), digit=0) # average size of the significant groups, without the base
+            coefs.max <- NA
+            if (length(fit$coef[coef.sel]) > 0) { coefs.max <- exp(max(abs(fit$coef[coef.sel]))) };
+            coefs.p.all <- as.character(paste(fit$prob[coef.sel], collapse=', ' ))
+            coefs.all <- as.character(paste(round(log2(exp((fit$coef[coef.sel]))), digits=2), collapse=', ' ));
+            my.stats <- c(model=     fn,
+                          AIC=       extractAIC(fit)[2],
+                          BIC=       extractAIC(fit,k=log(nevent))[2],
+                          cn=        cn,
+                          facs=      paste(names(fit$coefficients)[coef.sel], collapse=' '),
+                          p=         pr[fit.n],
+                          q=         ps[fit.n],
+                          avgHR=     coefs,
+                          meanLog2HR=log2(coefs),
+                          maxHR=     coefs.max,
+                          maxLog2HR= log2(coefs.max),
+                          log2HRs=   coefs.all,
+                          grSize=    gr.sig,
+                          grAve=     gr.ave,
+                          nSig=      sum(coef.sel),
+                          pctSig=    sum(coef.sel)/(cn-1),
+                          pFacs=     coefs.p.all
+                          );
+            cat(paste(my.stats, collapse="\t"), "\n");
+            if (is.null(stats)) stats <- data.frame(t(my.stats), stringsAsFactors=FALSE) else stats <- rbind(stats, my.stats);
+        }
     }
-}
-stats$fullSize <- nPatients
-met <- 'ViLoN'
-stats$meth <- met
+    ## a cohort with no significant model still gets a (0-row) stats
+    ## table with the full schema, so downstream steps can rely on the
+    ## file existing
+    if (is.null(stats))
+        stats <- data.frame(model=character(), AIC=character(),
+                            BIC=character(), cn=character(),
+                            facs=character(), p=character(),
+                            q=character(), avgHR=character(),
+                            meanLog2HR=character(), maxHR=character(),
+                            maxLog2HR=character(), log2HRs=character(),
+                            grSize=character(), grAve=character(),
+                            nSig=character(), pctSig=character(),
+                            pFacs=character(), stringsAsFactors=FALSE)
+    ## 0-row-safe: a bare scalar into a 0-row data frame errors
+    ## ("replacement has 1 row, data has 0")
+    stats$fullSize <- rep(nPatients, nrow(stats)) # O8
+    met <- 'ViLoN'
+    stats$meth <- rep(met, nrow(stats))
+    stats$met <- rep(met, nrow(stats)) # O5: step5 reads d$met
 
-dTypes <- paste(dataInt, collapse = ".")
-rdaNam <- paste0(can, "_", dTypes, "-int.", met)
-save(stats, file=paste0(rdaNam, ".Rda"))
+    dTypes <- paste(dataInt, collapse = ".")
+    rdaNam <- paste0(can, "_", dTypes, "-int.", met)
+    save(stats, file=paste0(rdaNam, ".Rda"))
+    cat("Step 4 - ViLoN stratification - done (", nrow(stats),
+        "model row(s) in ", rdaNam, ".Rda)\n")
+} else {
+    cat("Step 4 - ViLoN stratification - done (no clinical data:",
+        "cluster CSVs only, no stats table)\n")
+}
