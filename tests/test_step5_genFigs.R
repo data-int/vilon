@@ -22,6 +22,9 @@
 ##   G. synthetic significant LRA facet (injected into the real LRA
 ##      stats rda, mirroring the harness's synsig design): proves the
 ##      KM prefix map resolves LRAcluster -> lra.clusters.<cn>.Rda (O6)
+##   H. litbench opt-in (tcga_cell14_clinRiskRes.txt): the literature
+##      rows are appended to the table (q < 0.05, AIC NA, q.model <- q)
+##      and the real rows stay unchanged
 ##
 ## LONG-RUNNING (~15 min first time): every stage is memoized under
 ## /tmp/opencode (or $VILON_STEP5_TMP) with a done-marker, so a
@@ -168,7 +171,11 @@ TAB_COLS <- c("met", "model", "cn", "q", "q.model", "AIC", "grSize",
               "refSize", "fullSize", "absHR", "log2HR", "prod")
 
 ## the significant_model_results.csv contract; returns the table (or NULL)
-check_table <- function(wd, nFull, minRows) {
+## (nFull = NULL skips the fullSize check -- the litbench run's literature
+## rows carry the TCGA cohort size, not the fixture's)
+check_table <- function(wd, nFull, minRows,
+                        mets = c("ViLoN", "SNF", "LRAcluster"),
+                        models = "int") {
   f <- file.path(wd, "results", "significant_model_results.csv")
   if (!file.exists(f)) {
     ok(FALSE, paste("table missing in", wd))
@@ -180,11 +187,15 @@ check_table <- function(wd, nFull, minRows) {
   ok(nrow(tb) >= minRows,
      paste("table has >= ", minRows, " row(s) (nrow =", nrow(tb), "):",
            basename(wd)))
-  ok(all(tb$met %in% c("ViLoN", "SNF", "LRAcluster")),
-     paste("table met values are the three methods:", basename(wd)))
-  ok(all(tb$model == "int"), paste("table model = int:", basename(wd)))
-  ok(all(tb$fullSize == nFull),
-     paste("table fullSize =", nFull, ":", basename(wd)))
+  ok(all(tb$met %in% mets),
+     paste("table met values are", paste(mets, collapse = "/"), ":",
+           basename(wd)))
+  ok(all(tb$model %in% models),
+     paste("table model values are", paste(models, collapse = "/"), ":",
+           basename(wd)))
+  if (!is.null(nFull))
+    ok(all(tb$fullSize == nFull),
+       paste("table fullSize =", nFull, ":", basename(wd)))
   ok(all(tb$absHR >= 1) && all(tb$grSize >= 0) &&
      all(tb$refSize + tb$grSize <= tb$fullSize),
      paste("table geometry sane (absHR >= 1, ref+gr <= full):",
@@ -476,6 +487,39 @@ ok(identical(sort(kmG), c("km_best_LRAcluster.png", "km_best_SNF.png",
                           "km_best_ViLoN.png")),
    paste("G: kmfor = best -> one KM curve per table method, INCLUDING",
          "LRAcluster (loading lra.clusters.4.Rda proves the O6 map)"))
+
+## ------------------------------------------------------------------
+cat("H. litbench = tcga_cell14_clinRiskRes.txt (opt-in literature",
+    "benchmark)\n")
+wdH <- copy_case(wdA, file.path(base, "H"), "H.step5")
+set_cfg(wdH, "litbench", "tcga_cell14_clinRiskRes.txt")
+s <- stage("H.step5", "H.step5.done", function()
+  file.exists(file.path(wdH, "results", "significant_model_results.csv")) &&
+  is_png(file.path(wdH, "results", "comparison.png")),
+  function() r_step5("H.step5", wdH))
+ok(s == 1L, "H: step5 exit 0 with the literature benchmark enabled")
+tbH <- check_table(wdH, NULL, 3,
+                   mets = c("ViLoN", "SNF", "LRAcluster", "clinical"),
+                   models = c("int", "tcga14_macis", "tcga14_risk"))
+if (!is.null(tbH)) {
+  lit <- tbH[tbH$met == "clinical", ]
+  ok(nrow(lit) == 3,
+     paste("H: the 3 q < 0.05 literature rows are appended (nrow =",
+           nrow(lit), ")"))
+  ok(all(is.na(lit$AIC)),
+     "H: literature rows carry AIC = NA (frozen semantics)")
+  ok(identical(lit$q.model, lit$q),
+     "H: literature rows set q.model <- q (frozen semantics)")
+  real <- tbH[tbH$met != "clinical", ]
+  ok(identical(sort(paste(real$met, real$model, real$cn, sep = ".")),
+               sort(c("SNF.int.7", "SNF.int.8", "ViLoN.int.2"))),
+     "H: the real facet rows are unchanged")
+}
+kmH <- list.files(file.path(wdH, "results"), pattern = "^km_")
+ok(identical(sort(kmH), c("km_best_SNF.png", "km_best_ViLoN.png")),
+   "H: KM curves are unaffected by the benchmark")
+ok(is_png(file.path(wdH, "results", "comparison.png")),
+   "H: comparison.png (with the literature reference points) is a real PNG")
 
 ## ------------------------------------------------------------------
 cat(if (fails) sprintf("\n%d FAILURE(S)\n", fails) else "\nALL PASS\n")

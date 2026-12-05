@@ -145,10 +145,39 @@ step5 <- function() {
     dd$q.model <- round(as.numeric(dd$q.model), 3)
     dd$prod <- floor(dd$prod)
 
+    ## -- optional literature benchmark (OPT-IN) --
+    ## Frozen main had this hard-wired ON (the TCGA ccRCC "Cell 2014"
+    ## reference rows); the merged default is 'none'.  litbench names a
+    ## table in the code root's literature/ dir; its q < 0.05 rows are
+    ## appended to the summary table and plotted as 'clinical' reference
+    ## points in the trade-off figure (frozen-main semantics: AIC NA,
+    ## q.model <- q, ids extended beyond the facet rows).
+    litProd <- NULL
+    ## keys added to the contract after a meta rda was written are absent
+    ## there; an absent opt-in key means the default ('none')
+    litbench <- if ("litbench" %in% names(cfgTable))
+        trimws(as.character(cfgTable$litbench)) else "none"
+    if (litbench != "none") {
+        litFile <- vilon_literature_file(litbench)
+        if (!file.exists(litFile))
+            stop("litbench table not found: ", litFile,
+                 " (expected in the code root's literature/ directory)")
+        litProd <- read.table(litFile, sep = "\t", header = TRUE,
+                              stringsAsFactors = FALSE)
+        litProd$id <- (max(dd$id) + 1):(max(dd$id) + nrow(litProd))
+        litProd$AIC <- NA
+        litProd$q.model <- litProd$q
+        litProd <- litProd[litProd$q < 0.05, ]
+        cat("Literature benchmark:", nrow(litProd), "row(s) with q < 0.05",
+            "from", litbench, "\n")
+    }
+
     ## -- the summary table --
     tabSel <- c("met", "model", "cn", "q", "q.model", "AIC", "grSize",
                 "refSize", "fullSize", "absHR", "log2HR", "prod")
     tabSav <- dd[, tabSel]
+    if (!is.null(litProd))
+        tabSav <- rbind(tabSav, litProd[, tabSel])
     tabFile <- file.path(results, "significant_model_results.csv")
     write.table(tabSav[order(-tabSav$prod), ], tabFile,
                 sep = ",", row.names = FALSE, quote = FALSE)
@@ -231,18 +260,28 @@ step5 <- function() {
     sel <- c("met", "model", "cn", "q", "id", "absHR", "log2HR", "grSize",
              "prod", "refSize", "fullSize")
     ddd <- dd[, sel]
+    if (!is.null(litProd))
+        ddd <- rbind(ddd, litProd[, sel])
     ddd <- ddd[order(-ddd$prod), ]
 
+    ## factor levels: the canonical methods first, then whatever the
+    ## (optional) literature table contributes (frozen main hard-coded
+    ## c('ViLoN','SNF','LRAcluster','clinical') / c('int','tcga14_*'))
+    canMets <- c("ViLoN", "SNF", "LRAcluster")
     combs <- data.frame(
-        met = factor(ddd$met, levels = c("ViLoN", "SNF", "LRAcluster")),
-        mod = factor(ddd$model, levels = c("int")),
+        met = factor(ddd$met,
+                     levels = c(canMets, setdiff(unique(ddd$met), canMets))),
+        mod = factor(ddd$model, levels = c("int",
+                                           setdiff(unique(ddd$model), "int"))),
         cn = ddd$cn)
     my.order <- order(combs$met, combs$mod, -as.numeric(combs$cn))
     combs <- combs[my.order, ]
     ddd <- ddd[my.order, ]
 
     msel <- TRUE
-    pchMap <- c(ViLoN = 6, LRAcluster = 1, SNF = 2)
+    ## pch 0 (invisible) for the literature 'clinical' met (frozen main);
+    ## any other non-canonical met gets NA (no symbol, no warning)
+    pchMap <- c(ViLoN = 6, LRAcluster = 1, SNF = 2, clinical = 0)
     pchs <- pchMap[ddd$met]
     ## O4: max() on the empty frame warns (fatal under warn=2); ddd is
     ## non-empty here, but the guard costs nothing
@@ -288,8 +327,14 @@ step5 <- function() {
 
     points(0, 0, col = "black", pch = 20)
 
-    legend("topright", c("ViLoN", "SNF", "LRAcluster"),
-           pch = c(6, 2, 1), col = c(rep("black", 3), "white"), cex = 1.1)
+    if (!is.null(litProd))
+        legend("topright", c("ViLoN", "SNF", "LRAcluster", "reference",
+                             "best model"),
+               pch = c(6, 2, 1, 0, 20), col = c(rep("black", 4), "white"),
+               cex = 1.1)
+    else
+        legend("topright", c("ViLoN", "SNF", "LRAcluster"),
+               pch = c(6, 2, 1), col = c(rep("black", 3), "white"), cex = 1.1)
     abline(h = 0, lty = "dotted")
     ## dev.off() via on.exit: closes the device on the normal path AND if
     ## plotting errors midway (an explicit dev.off() here would run twice)

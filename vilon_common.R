@@ -70,6 +70,8 @@ vilon_config_defaults <- function() {
     ## result generation
     coxfor = "all",     ## all | best | none
     kmfor = "best",      ## all | best | none
+    ## literature benchmark (OPT-IN; frozen main hard-wired it ON)
+    litbench = "none",  ## 'none' or a table name in literature/
     ## method toggles
     snf = "snf", lra = "lra",
     ## parallelism

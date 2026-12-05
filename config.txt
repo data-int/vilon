@@ -29,6 +29,15 @@ coxfor	all
 ## -- which models to draw Kaplan-Meier curves for:  all | best | none
 kmfor	best
 
+## -- literature benchmark (OPT-IN; frozen main had it hard-wired ON) --
+## 'none' (default) keeps the summary table and comparison.png free of
+## literature rows; otherwise the name of a benchmark table in the code
+## root's literature/ directory (e.g. tcga_cell14_clinRiskRes.txt).  The
+## table's q < 0.05 rows are appended to significant_model_results.csv and
+## plotted as 'clinical' reference points in comparison.png (frozen-main
+## semantics: AIC NA, q.model <- q, pch 0).
+litbench	none
+
 ## -- method toggles:  'snf' enables SNF, 'none' disables it (likewise lra)
 snf	snf
 lra	lra

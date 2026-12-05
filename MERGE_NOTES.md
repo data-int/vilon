@@ -229,6 +229,7 @@ overrides key by key.  Key names are the frozen online names with the
 | `snf.K` | 5 | new — frozen hard-codes `K = 20` (step4_SNF :20) | merged clamps to `n-1` (O10) |
 | `snf.alpha` | 0.5 | new — frozen hard-codes `alpha = 0.5` (:21) | |
 | `snf.T` | 10 | new — frozen hard-codes `T = 10` (:22) | |
+| `litbench` | none | new — frozen main hard-wired the TCGA ccRCC reference table ON (step5 :67) | opt-in (merge step 6): `none` or a table name in the code root's `literature/`; its q < 0.05 rows join the summary table + comparison.png as `clinical` reference points; absent-in-meta = `none` |
 
 `clinical` is **not** a config key: step1 auto-sets it (frozen step1 :47,
 when a clinical CSV is present in the working dir) and step5 :10 reads it;
@@ -667,8 +668,9 @@ Everything below the ladder is the significant-model path, where
 * O4/M1/M2 fixed as above; the dead frozen label computations
   (`col.idx`, `allcols`, `labelsAll`, `pchSel`, `labels.uq`,
   `sel.uq`) are dropped (computed, never used).
-* No literature rows: main's active `litProd` (TCGA ccRCC table) is
-  gone (M3; the literature benchmark becomes opt-in in step 6).
+* No literature rows by default: frozen main's active `litProd` (the
+  TCGA ccRCC reference table) is opt-in via the `litbench` config key
+  (merged in step 6; default `none` = merged behavior).
 * `dev.off()` via `on.exit` in both the KM and the figure devices
   (closes on the normal path AND if plotting errors midway).
 
@@ -716,6 +718,68 @@ Everything below the ladder is the significant-model path, where
   the merged side the real stats clear the filter, so the block
   executes there without injection.
 
+## Merge step 6 (done): TCGA/TCGA2STAT dropped + literature benchmark opt-in
+
+Deliverables: `alt.step1_getData.ViLoN.R` removed (the TCGA2STAT
+download flow — replaced by the CSV-based step1 in merge step 2; no
+references remained), the `litbench` opt-in in `step5_genFigs.R` +
+`vilon_common.R` + `config.txt`, and section H of
+`tests/test_step5_genFigs.R` (ALL PASS).
+
+### What was dropped
+
+* `alt.step1_getData.ViLoN.R` — the TCGA2STAT/RTCGAToolbox download
+  flow (`getTCGA()` calls, hard-coded `TCGA-THCA` projects).  The merged
+  step1 reads input CSVs from the working root; the alt script was
+  unreferenced.
+* The merged step5 no longer reads the TCGA reference table by default
+  (frozen main had `read.table("literature/tcga_cell14_clinRiskRes.txt")`
+  hard-wired ON in the result block).
+
+### What was kept (requirement: keep tests / literature / interactive plotting)
+
+* `literature/` — the benchmark tooling (`survivalAnalysis.R`, which
+  produces `tcga_cell14_clinRiskRes.txt` from the Cell 2014 TCGA-THCA
+  data) and the benchmark table itself: the opt-in's source.
+* `vilon_literature_file()` in `vilon_common.R` (code-root resolution,
+  used by the opt-in).
+* The `tests/` tree (old testthat suite + the compare harness).
+
+### The opt-in design (`litbench`)
+
+* Config key `litbench`, default `none` (documented in `config.txt` +
+  `vilon_config_defaults()`).  Values: `none`, or the name of a
+  benchmark table in the code root's `literature/` dir (existence
+  checked with a clear error).
+* When enabled, frozen-main semantics are restored exactly:
+  `litProd$q < 0.05` filter (the table's own q, not pmodel),
+  `litProd$AIC <- NA`, `litProd$q.model <- litProd$q`, ids extended
+  beyond the facet rows, rbind into the 12-col table and into the
+  comparison plot frame, `clinical` met plotted with pch 0 (invisible
+  reference symbols), 5-entry legend with 'reference' + 'best model'.
+* A key absent from an older meta rda (contract key added after the meta
+  was written) reads as `none`.
+* The no-op ladder is untouched: the literature table is an overlay of
+  the significant-model result block; no significant model still means
+  a clean no-op without a literature table.
+
+### Findings (new, this step)
+
+* The shipped `tcga_cell14_clinRiskRes.txt` holds 5 rows, 3 of which
+  clear q < 0.05 (2 tcga14_macis cn4, 1 tcga14_risk cn3) — those are
+  what test section H asserts.
+* `Rscript -e '...' --args x`: `commandArgs(TRUE)` INCLUDES the
+  `--args` token itself (R 4.3.1) — `[1]` is not the first user
+  argument.  (Caught probing the opt-in; the test's `set_cfg()` uses a
+  direct function call, so the test is unaffected.)
+
+### Harness notes (merge step 7)
+
+* Merged run dirs already get `literature/` symlinked (shared asset), so
+  the opt-in works under the harness; the materialized config leaves
+  `litbench` at its default `none`, so merged tables stay lit-free
+  (consistent with the case expectations).
+
 ## Merge sequence (approved)
 
 1. ~~`config.txt` contract + code root.~~ **done** — `vilon_common.R` +
@@ -731,7 +795,8 @@ Everything below the ladder is the significant-model path, where
 5. ~~step5: robust stats path (O1-O6), PNG default, config-driven filter,
    clinical optional.~~ **done** — see "Merge step 5 (done)" above
    (plus the O12 LRA seed fix in step4c).
-6. Drop TCGA/TCGA2STAT; literature benchmark opt-in.
+6. ~~Drop TCGA/TCGA2STAT; literature benchmark opt-in.~~ **done** — see
+   "Merge step 6 (done)" above.
 7. Wire the `merged` harness version; drive
    `--versions main,online,merged` green (tiny/noclin/2type are the
    merged-version acceptance tests).
