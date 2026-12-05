@@ -780,6 +780,101 @@ references remained), the `litbench` opt-in in `step5_genFigs.R` +
   `litbench` at its default `none`, so merged tables stay lit-free
   (consistent with the case expectations).
 
+## Merge step 7 (done): cross-version harness green on `main,online,merged`
+
+Deliverables: the `merged` version wired into `tests/compare/`
+(compare-lib.R + compare.R), and a full 5-case x 3-version matrix
+driven green: **unexpected outcomes 0, deterministic mismatches 0,
+overall PASS, exit 0**.
+
+### Wiring (all in `tests/compare/`)
+
+* **`merged` as a first-class version**: `CMP_STEPS` gains `step1`
+  (7 steps); `CMP_RUNNERS[["step1"]]` runs the real merged step1 in
+  the run dir; the frozen versions skip step1 (materialized-rda
+  world).  All five case expectations carry `step1` (`ok7`/`sk7`
+  helpers; `ok6` = step2..step5).
+* **Materialization**: merged run dirs are seeded with real step1
+  inputs — `THCA.<type>.csv` per type + `THCA.clinical.csv` (dash
+  barcodes verbatim, `sample` column) + an explicit `config.txt`
+  (kmin 2, kmax 9, pmodel 1, ppairwise 0.05, coxfor all, kmfor best,
+  litbench none, snf/lra on, cores 8, SNF K/alpha/T 5/0.5/10); `can`
+  is auto-derived from the CSV names (= "THCA").  `cmp_write_input_csv`
+  writes the leading ID column with an EMPTY header cell (step1
+  promotes it to row names) at `format(digits=17, scientific=FALSE)`
+  round-trip precision — write.table's default 7 significant digits
+  would perturb the deterministic step2/step3 comparisons; exact
+  round-trip verified on all fixture matrices + clinical.
+* **Live-repo hashing**: the merged version's identity is the md5 of
+  the actual pipeline sources (`MERGED_SRC_FILES`) + generation tag
+  `MERGED_MAT_GEN = "1"` — a static manifest would mask in-repo
+  edits, so any pipeline change re-materializes merged automatically.
+  main/online keep `MAT_GEN = "4"` (frozen manifests), so their
+  memoized runs are untouched.  `VILON_ROOT = <repo root>` is
+  exported for every merged step run (code-root resolution; the repo
+  `tools/genBPGs.pl` is byte-identical to both frozen copies,
+  preserving step3 determinism).
+* **Collectors**: `cmp_collect_step1` (combined rda + meta; sample
+  names dash->dot); `cmp_collect_clusters`/`cmp_collect_km` prefix
+  fixes (cluster-CSV prefix `LRA`, km-rda prefix `lra` — the O6
+  pair); cluster-CSV normalization for the headerless 4-field ViLoN
+  schema (patient in the row-name column -> `sample` column; SNF/LRA
+  already write a `sample` column).
+* **Report**: step1 in the collect/pair/det-mismatch set (always n/a
+  cross-version — step1 is merged-only — so no gate risk), manifest
+  header via `cmp_manifest_lines()`, and per-case expected-diff
+  causes for the missing step4/5 artifacts (noclin: no clinical ->
+  cox never runs; tiny: zero events; 2type: main hard-codes 3 types
+  and fails at step2).
+
+### Matrix results (the gate)
+
+* **merged: all 7 steps ok in all 5 cases** (per-case wall time:
+  3type ~150s, synsig ~148s, 2type ~102s, noclin ~143s, tiny ~55s).
+* **main/online: exactly the characterized patterns** — 2type main
+  fails at step2 (hard-coded 3 types); noclin main fails step4/5
+  (requires clinical); tiny main+online fail step4 (small-n /
+  zero-event crashes documented in the report footer); everything
+  else ok and memoized-reused.
+* **Deterministic equality**: step2 rnk + step3 bpg artifacts are
+  byte-equal pairwise in every comparable pair — 72/72 (3type,
+  synsig, noclin), 24/24 (tiny), 48/48 online<->merged (2type; main
+  absent after its step2 fail).  The merged CSV round-trip inputs
+  reproduce main's rda-input pipeline and online's outputs exactly.
+* **Step4/step5**: all differences tagged expected-diff with causes
+  (dataInt scope; O1-O12 fixes + seeded LRA; synsig injection).
+  online<->merged ViLoN int.2 stats rows are identical — both
+  consume the frozen-lineage seed.
+
+### Gate verification (step5 result block on REAL data)
+
+* merged 3type + synsig: `results/significant_model_results.csv`
+  with the real seeded rows (SNF.int.7 q=0.044, SNF.int.8 q=0.044,
+  ViLoN.int.2 q=0.031; q.model 0.425/0.425/0.031) +
+  `km_best_SNF.png`, `km_best_ViLoN.png`, `comparison.png` — the
+  block EXECUTED on the real (non-TEST_NONSIGNIF) path, filter
+  non-empty, no litbench rows (litbench=none).
+* merged 2type: the block executes there too (LRAcluster.int.8
+  q=0.039, SNF.int.6 q=0.038 + 2 KM figs + comparison.png).
+* merged noclin: clean no-op (`results/nonesig.txt`, no table) —
+  the explicit no-clinical path.
+
+### Findings (new, this step)
+
+* The ViLoN cluster CSV (all versions) stores the patient in the
+  ROW-NAME column: `read.csv` promotes it to row names, leaving
+  `V1, V2, cluster` — the collector must recover `sample` from the
+  row names (and reset the row names, since the frame comparison
+  checks row-name identity).  SNF/LRA cluster CSVs write a real
+  `sample` column; main writes no cluster CSVs at all.
+* `cmp_write_input_csv` round-trip probe: read.csv type-converts
+  all-numeric clinical columns (vitalstatus etc.) to integer —
+  harmless (consumed via `as.numeric()`; `gender` stays character).
+* The old "(degenerate: zero events in fixture)" report tag was
+  wrong for noclin/2type (both are 16-event thca_toy_24 fixtures;
+  only tiny is zero-event) — the per-case causes now live in
+  `cmp_expected_diffs`.
+
 ## Merge sequence (approved)
 
 1. ~~`config.txt` contract + code root.~~ **done** — `vilon_common.R` +
@@ -797,6 +892,7 @@ references remained), the `litbench` opt-in in `step5_genFigs.R` +
    (plus the O12 LRA seed fix in step4c).
 6. ~~Drop TCGA/TCGA2STAT; literature benchmark opt-in.~~ **done** — see
    "Merge step 6 (done)" above.
-7. Wire the `merged` harness version; drive
+7. ~~Wire the `merged` harness version; drive
    `--versions main,online,merged` green (tiny/noclin/2type are the
-   merged-version acceptance tests).
+   merged-version acceptance tests).~~ **done** — see "Merge step 7
+   (done)" above.

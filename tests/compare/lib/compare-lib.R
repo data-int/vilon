@@ -30,7 +30,10 @@
 # ---------------------------------------------------------------------------
 
 CMP_SEED <- 20261124L
-CMP_STEPS <- c("step2", "step3", "step4a", "step4b", "step4c", "step5")
+## step1 exists only for "merged" (the frozen versions receive their data
+## as materialized rdas); for main/online the step1 runner reports "skip"
+CMP_STEPS <- c("step1", "step2", "step3", "step4a", "step4b", "step4c",
+               "step5")
 
 `%||%` <- function(a, b)
   if (is.null(a) || (length(a) == 1 && (is.na(a) || !nzchar(a)))) b else a
@@ -112,7 +115,11 @@ cmp_versions <- function(root = cmp_repo_root()) {
 # Cases
 # ---------------------------------------------------------------------------
 cmp_cases <- function() {
-  ok6 <- setNames(rep("ok", 6), CMP_STEPS)
+  ## step2..step5 all ok; step1 is added per version in each expectation
+  ## below (merged runs a real step1, main/online skip it)
+  ok6 <- setNames(rep("ok", 6), CMP_STEPS[-1])
+  ok7 <- c(step1 = "ok", ok6)        # merged: the full pipeline
+  sk7 <- c(step1 = "skip", ok6)      # main/online: no step1 (materialized rda)
   ## The primary cases use thca_toy_24 (24 patients = all 16 deaths +
   ## first 8 alive; 500/480/420 features per type, deliberately unequal so
   ## online's LRAcluster sapply() returns a list): n=24 >= K+1=21 (the
@@ -156,7 +163,7 @@ cmp_cases <- function() {
       fixture = "thca_toy_24.rda", drop = NULL,
       types = c("rnaseq", "meth", "cnvsnp"),
       has_clinical = TRUE,
-      expect = list(main = ok6, online = ok6, merged = ok6)),
+      expect = list(main = sk7, online = sk7, merged = ok7)),
     "synsig" = list(
       fixture = "thca_toy_24.rda", drop = NULL,
       types = c("rnaseq", "meth", "cnvsnp"),
@@ -172,7 +179,7 @@ cmp_cases <- function() {
       # Main is unaffected (real non-significant stats; TEST_NONSIGNIF
       # flag path).  Step4 stats comparisons involving online are
       # tagged expected-diff (synthetic overwrite).
-      expect = list(main = ok6, online = ok6, merged = ok6)),
+      expect = list(main = sk7, online = sk7, merged = ok7)),
     "2type" = list(
       fixture = "thca_toy_24.rnaseq.cnvsnp.rda", drop = NULL,
       types = c("rnaseq", "cnvsnp"),
@@ -181,10 +188,11 @@ cmp_cases <- function() {
       # pre-refactor limitation; the merge fixes it); step3/step4a skip
       # (no upstream artifacts); the rest fail on the hard-coded filename
       expect = list(
-        main   = c(step2 = "fail", step3 = "skip", step4a = "skip",
-                   step4b = "fail", step4c = "fail", step5 = "fail"),
-        online = ok6,
-        merged = ok6)),
+        main   = c(step1 = "skip", step2 = "fail", step3 = "skip",
+                   step4a = "skip", step4b = "fail", step4c = "fail",
+                   step5 = "fail"),
+        online = sk7,
+        merged = ok7)),
     "noclin" = list(
       fixture = "thca_toy_24.rda", drop = "clinicalData",
       types = c("rnaseq", "meth", "cnvsnp"),
@@ -193,10 +201,11 @@ cmp_cases <- function() {
       # clinicalData lookup); online made clinical optional:
       # stratification still runs, step5 is a clean no-op
       expect = list(
-        main   = c(step2 = "ok", step3 = "ok", step4a = "fail",
-                   step4b = "fail", step4c = "fail", step5 = "fail"),
-        online = ok6,
-        merged = ok6)),
+        main   = c(step1 = "skip", step2 = "ok", step3 = "ok",
+                   step4a = "fail", step4b = "fail", step4c = "fail",
+                   step5 = "fail"),
+        online = sk7,
+        merged = ok7)),
     "tiny" = list(
       fixture = "thca_toy_8x500.rda", drop = NULL,
       types = c("rnaseq", "meth", "cnvsnp"),
@@ -208,16 +217,42 @@ cmp_cases <- function() {
       # no stats rda survives, so the (shimmed) "no significant model
       # found" no-op path runs cleanly instead of the frozen $-on-NA crash.
       expect = list(
-        main   = c(step2 = "ok", step3 = "ok", step45_fail),
-        online = c(step2 = "ok", step3 = "ok", step4a = "fail",
-                   step4b = "fail", step4c = "fail", step5 = "ok"),
-        merged = ok6))
+        main   = c(step1 = "skip", step2 = "ok", step3 = "ok",
+                   step45_fail),
+        online = c(step1 = "skip", step2 = "ok", step3 = "ok",
+                   step4a = "fail", step4b = "fail", step4c = "fail",
+                   step5 = "ok"),
+        merged = ok7))
   )
 }
 
 # ---------------------------------------------------------------------------
 # Materialization
 # ---------------------------------------------------------------------------
+## Write a fixture matrix (a data type) or data.frame (clinical) as a
+## merged step1 input CSV: the leading ID column carries an EMPTY header
+## cell (step1 promotes it to row names), the data is written at full
+## round-trip precision -- format(digits=17) round-trips doubles;
+## write.table has no digits arg and its default 7 significant digits
+## would perturb the deterministic step2/step3 comparisons -- and NAs
+## become empty cells (step1 normalizes "" -> NA in character columns).
+## quote=FALSE is safe: feature/sample IDs and the numeric strings carry
+## no commas or quotes (probed on the fixtures).
+cmp_write_input_csv <- function(m, f) {
+  if (is.matrix(m)) {
+    body <- format(m, digits = 17, scientific = FALSE)
+  } else {
+    body <- as.data.frame(m, stringsAsFactors = FALSE)
+    body[] <- lapply(body, function(v)
+      if (is.numeric(v)) format(v, digits = 17, scientific = FALSE)
+      else as.character(v))
+  }
+  cm <- cbind(id = rownames(m), body)
+  colnames(cm) <- c("", colnames(m))
+  write.table(cm, file = f, sep = ",", quote = FALSE, row.names = FALSE,
+              na = "")
+}
+
 # Build (or rebuild) the scratch dir for (case, version):
 #   run/<case>/<version>/   -- layout of that version, seeded with the fixture
 cmp_materialize <- function(case_id, case_spec, ver, cd) {
@@ -306,6 +341,40 @@ cmp_materialize <- function(case_id, case_spec, ver, cd) {
       dataTypes)
     save(cfgTable, dataTypes, nData, dataTypesVoom,
          file = file.path(cd, paste0("meta.T.comPatients.", can_online, ".rda")))
+  } else if (ver$layout == "merged") {
+    ## merged: working root = cd.  step1 reads the input CSVs
+    ## (<can>.<type>.csv, an optional <can>.clinical.csv and config.txt)
+    ## from the CWD, auto-derives can + data types from the file names,
+    ## and writes the combined rda + meta rda back to the CWD;
+    ## step2..step5 then run from the CWD (normalized/, bpgs/, results/).
+    ##
+    ## Sample-name contract: standalone CSVs carry DASH barcodes (the
+    ## fixture's colnames/rownames verbatim); merged step4's
+    ## align_clinical() re-keys dash<->dot only when needed (exact match
+    ## here, no re-keying).  main also keeps dashes; only the online
+    ## materialization is dotted (its last-3-dot-tokens parser).
+    can <- "THCA"
+    for (ty in case_spec$types)
+      cmp_write_input_csv(get(paste0(ty, "T"), envir = e),
+                          file.path(cd, paste0(can, ".", ty, ".csv")))
+    if ("clinicalData" %in% ls(e)) {
+      cl <- as.data.frame(e$clinicalData, stringsAsFactors = FALSE)
+      cl <- cbind(sample = rownames(cl), cl)
+      cmp_write_input_csv(cl, file.path(cd, paste0(can, ".clinical.csv")))
+    }
+    ## explicit config mirroring the online materialized cfg (merged key
+    ## names, no 'online.' prefix).  pmodel=1 keeps the same lenient
+    ## threshold; litbench stays at its default 'none' so the merged
+    ## tables remain literature-free.
+    writeLines(c(
+      "kmin\t2", "kmax\t9",
+      "pmodel\t1", "ppairwise\t0.05",
+      "coxfor\tall", "kmfor\tbest",
+      "litbench\tnone",
+      "snf\tsnf", "lra\tlra",
+      "cores\t8",
+      "snf.K\t5", "snf.alpha\t0.5", "snf.T\t10"),
+      file.path(cd, "config.txt"))
   } else {
     stop("cmp_materialize: unknown layout ", ver$layout)
   }
@@ -314,18 +383,72 @@ cmp_materialize <- function(case_id, case_spec, ver, cd) {
   invisible(cd)
 }
 
-## hash of everything that feeds any step of this (case, version): snapshot
-## manifest + fixture + case id + seed + R version + layout + pinned lib +
-## materialize/patch/run-env generation (bump MAT_GEN whenever
-## cmp_materialize, the CMP_SHIM step4/step5 shims, or the cmp_run_cmd env
-## prefix changes, to invalidate memoized case dirs silently holding
-## stale inputs)
+## hash of everything that feeds any step of this (case, version): source
+## hash + fixture + case id + seed + R version + layout + pinned lib +
+## materialize/patch/run-env generation.  Bump MAT_GEN whenever the
+## MAIN/ONLINE materialize, the CMP_SHIM step4/step5 shims, or the
+## cmp_run_cmd env prefix changes, to invalidate memoized case dirs
+## silently holding stale inputs.  "merged" is the LIVE repo root, not a
+## frozen snapshot, so its source hash is computed from the repo files
+## themselves (MERGED_SRC_FILES) under its own generation tag; a stale
+## static manifest would have masked in-repo edits from the memo.
 MAT_GEN <- "4"
+MERGED_MAT_GEN <- "1"
+## the files whose content defines the merged pipeline's behavior
+MERGED_SRC_FILES <- c(
+  "vilon_common.R", "config.txt",
+  "step1_getData.ViLoN.R", "step2_normData.ViLoN.R",
+  "step3_genBPGs.ViLoN.py", "step4_ViLoN.R", "step4_SNF.R",
+  "step5_genFigs.R",
+  "LRAcluster/step4_LRAcluster.R", "LRAcluster/R/LRAcluster.R",
+  "LRAcluster/R/LRAcluster.func.R", "LRAcluster/R/binary.R",
+  "LRAcluster/R/gaussian.R", "LRAcluster/R/na.R",
+  "LRAcluster/R/poisson.R",
+  "tools/genBPGs.pl", "literature/tcga_cell14_clinRiskRes.txt")
+
+## report header for the merged "snapshot": built from the live repo
+## (same line format as the frozen manifests: name/source/git_head/
+## git_dirty_lines/captured, then md5 lines)
+cmp_merged_manifest_lines <- function(root = cmp_repo_root()) {
+  files <- file.path(root, MERGED_SRC_FILES)
+  missing <- files[!file.exists(files)]
+  if (length(missing))
+    stop("merged manifest: missing source file(s):\n  ",
+         paste(missing, collapse = "\n  "))
+  head_sha <- suppressWarnings(
+    system("git rev-parse HEAD", intern = TRUE, ignore.stderr = TRUE))
+  if (length(head_sha) != 1 || !nzchar(head_sha)) head_sha <- "unknown"
+  dirty <- system("git status --porcelain", intern = TRUE,
+                  ignore.stderr = TRUE)
+  c(paste0("name=merged"),
+    paste0("source=", root),
+    paste0("git_head=", head_sha),
+    paste0("git_dirty_lines=", length(dirty)),
+    paste0("captured=", format(Sys.time())),
+    "", "# md5  file",
+    paste0(as.character(tools::md5sum(files)), "  ", MERGED_SRC_FILES))
+}
+
+## manifest header for the report (frozen versions: the snapshot's
+## manifest file; merged: built from the live repo)
+cmp_manifest_lines <- function(ver) {
+  if (ver$layout == "merged") return(cmp_merged_manifest_lines())
+  readLines(file.path(ver$src, "manifest.txt"), warn = FALSE)
+}
+
 cmp_case_hash <- function(case_id, case_spec, ver) {
   fx <- file.path(cmp_repo_root(), "tests", "fixtures", case_spec$fixture)
-  paste(cmp_md5_files(file.path(ver$src, "manifest.txt")),
-        cmp_md5_files(fx),
-        case_id, CMP_SEED, R.version.string, ver$layout, MAT_GEN,
+  if (ver$layout == "merged") {
+    src <- paste(as.character(tools::md5sum(file.path(cmp_repo_root(),
+                                                      MERGED_SRC_FILES))),
+                 collapse = "")
+    gen <- MERGED_MAT_GEN
+  } else {
+    src <- cmp_md5_files(file.path(ver$src, "manifest.txt"))
+    gen <- MAT_GEN
+  }
+  paste(src, cmp_md5_files(fx),
+        case_id, CMP_SEED, R.version.string, ver$layout, gen,
         CMP_RLIB, sep = "|")
 }
 
@@ -584,6 +707,13 @@ cmp_run_rscript <- function(cd, script, err_file, xvfb = FALSE,
 # ---------------------------------------------------------------------------
 # Step runners
 # ---------------------------------------------------------------------------
+## environment a version's step runs need: merged resolves its code root
+## (tools/, data/, literature/, LRAcluster/) via VILON_ROOT = the repo
+## root; the frozen versions assume code+data in one flat dir and have no
+## such concept (the variable is inert for them)
+cmp_version_env <- function(ver)
+  if (ver$layout == "merged") c(VILON_ROOT = cmp_repo_root()) else NULL
+
 cmp_step_dirs <- function(ver, cd) {
   if (ver$layout == "main") {
     base <- file.path("tmp", "THCA", "intermediate_files")
@@ -594,9 +724,20 @@ cmp_step_dirs <- function(ver, cd) {
   }
 }
 
+## merged only: step1 turns the materialized input CSVs (+config.txt) into
+## the combined + meta rdas.  The frozen versions have no step1 (their
+## materialization writes the equivalent rdas directly) -> "skip".
+cmp_run_step1 <- function(case_id, case_spec, ver, cd) {
+  if (ver$layout != "merged") return(invisible("skip"))
+  p <- cmp_patch("step1_getData.ViLoN.R", ver, cd)
+  cmp_run_rscript(cd, p, file.path(cd, "step1.err"),
+                  extra_env = cmp_version_env(ver))
+}
+
 cmp_run_step2 <- function(case_id, case_spec, ver, cd) {
   p <- cmp_patch("step2_normData.ViLoN.R", ver, cd)
-  cmp_run_rscript(cd, p, file.path(cd, "step2.err"))
+  cmp_run_rscript(cd, p, file.path(cd, "step2.err"),
+                  extra_env = cmp_version_env(ver))
 }
 
 cmp_run_step3 <- function(case_id, case_spec, ver, cd) {
@@ -624,12 +765,14 @@ cmp_run_step4a <- function(case_id, case_spec, ver, cd) {
   if (length(list.files(file.path(cd, d$bpg), pattern = "\\.bpg$")) == 0)
     return(invisible("skip"))  # no upstream artifacts
   p <- cmp_patch("step4_ViLoN.R", ver, cd)
-  cmp_run_rscript(cd, p, file.path(cd, "step4a.err"))
+  cmp_run_rscript(cd, p, file.path(cd, "step4a.err"),
+                  extra_env = cmp_version_env(ver))
 }
 
 cmp_run_step4b <- function(case_id, case_spec, ver, cd) {
   p <- cmp_patch("step4_SNF.R", ver, cd)
-  cmp_run_rscript(cd, p, file.path(cd, "step4b.err"))
+  cmp_run_rscript(cd, p, file.path(cd, "step4b.err"),
+                  extra_env = cmp_version_env(ver))
 }
 
 cmp_run_step4c <- function(case_id, case_spec, ver, cd) {
@@ -638,7 +781,8 @@ cmp_run_step4c <- function(case_id, case_spec, ver, cd) {
   ## online runs its step4c from the upload dir and sources 'R/...' from there
   if (ver$layout != "main" && !file.exists(file.path(wd, "R")))
     file.symlink(file.path(ver$src, "LRAcluster", "R"), file.path(wd, "R"))
-  cmp_run_rscript(wd, p, file.path(cd, "step4c.err"))
+  cmp_run_rscript(wd, p, file.path(cd, "step4c.err"),
+                  extra_env = cmp_version_env(ver))
 }
 
 ## Whether the frozen significance filter would drop EVERYTHING, i.e. the
@@ -731,11 +875,12 @@ cmp_run_step5 <- function(case_id, case_spec, ver, cd) {
   ## still runs on whatever rows exist.
   env <- c(CMP_TEST_NONSIGNIF = if (cmp_step5_filter_empty(ver, cd)) "1" else "0")
   cmp_run_rscript(cd, p, file.path(cd, "step5.err"),
-                  xvfb = (ver$layout == "main"), extra_env = env)
+                  xvfb = (ver$layout == "main"),
+                  extra_env = c(env, cmp_version_env(ver)))
 }
 
 CMP_RUNNERS <- list(
-  step2 = cmp_run_step2, step3 = cmp_run_step3,
+  step1 = cmp_run_step1, step2 = cmp_run_step2, step3 = cmp_run_step3,
   step4a = cmp_run_step4a, step4b = cmp_run_step4b,
   step4c = cmp_run_step4c, step5 = cmp_run_step5)
 
@@ -821,19 +966,40 @@ cmp_collect_stats <- function(cd, met, case_spec) {
 
 cmp_collect_clusters <- function(cd, met) {
   out <- list()
+  ## every version saves integrated_stratification_<prefix>.*.clusters.csv
+  ## with prefix LRA for the LRAcluster method (main's LRA script writes
+  ## no cluster csv at all).  The ViLoN script (all versions) writes the
+  ## patient ID as an UNNAMED first column -> normalize it to 'sample' so
+  ## the cross-version comparison below can index it.
+  pref <- if (met == "LRAcluster") "LRA" else met
   for (f in sort(list.files(file.path(cd, "results"),
-                            pattern = paste0("integrated_stratification_", met,
+                            pattern = paste0("integrated_stratification_",
+                                              pref,
                                               "[.]"), full.names = FALSE))) {
     k <- as.integer(sub("^integrated_stratification_.*[.]([0-9]+)\\.clusters\\.csv$",
                         "\\1", f))
-    out[[as.character(k)]] <-
-      read.csv(file.path(cd, "results", f), stringsAsFactors = FALSE)
+    df <- read.csv(file.path(cd, "results", f), stringsAsFactors = FALSE)
+    ## the ViLoN script (all versions) writes the patient in the ROW-NAME
+    ## column (write.table header names only the membership/cluster
+    ## columns), which read.csv promotes to row names; SNF/LRA write a
+    ## real 'sample' column.  Normalize to a 'sample' column either way.
+    if (!"sample" %in% colnames(df)) {
+      if (!identical(rownames(df), as.character(seq_len(nrow(df)))))
+        df$sample <- rownames(df)
+      else if (ncol(df) > 0)
+        colnames(df)[1] <- "sample"
+    }
+    out[[as.character(k)]] <- df
   }
   out
 }
 
 cmp_collect_km <- function(cd, met) {
-  f <- paste0(tolower(met), ".clusters.")
+  ## online/merged step4 saves <vilon|snf|lra>.clusters.<cn>.Rda (the LRA
+  ## script's prefix is 'lra', not 'lracluster' -- that is the O6 pair);
+  ## main's cluster saves are commented out (no km rdas at all)
+  pref <- switch(met, ViLoN = "vilon", SNF = "snf", LRAcluster = "lra")
+  f <- paste0(pref, ".clusters.")
   ks <- character()
   for (x in list.files(cd, pattern = paste0("^", f, "[0-9]+\\.Rda$")))
     ks <- c(ks, as.integer(sub(paste0("^", f, "([0-9]+)\\.Rda$"), "\\1", x)))
@@ -863,6 +1029,34 @@ cmp_collect_table <- function(cd, ver) {
   read.table(file.path(cd, f), header = TRUE,
              sep = if (ver$layout == "main") "\t" else ",",
              stringsAsFactors = FALSE)
+}
+
+## step1 (merged only): what a step1 run PRODUCES is the combined + meta
+## rdas.  Collect those with sample names normalized (dash -> dot) so a
+## future cross-version step1 comparison is name-independent.
+cmp_collect_step1 <- function(cd, ver) {
+  if (ver$layout != "merged") return(NULL)
+  metas <- list.files(cd, pattern = "^meta[.]T[.]comPatients[.][^.]+[.]rda$")
+  if (length(metas) == 0) return(NULL)
+  e <- new.env(); load(file.path(cd, metas[1]), envir = e)
+  can <- sub("^meta[.]T[.]comPatients[.]", "", sub("[.]rda$", "", metas[1]))
+  cf <- file.path(cd,
+    paste0(paste(e$dataTypes, collapse = "."), ".T.comPatients.", can, ".rda"))
+  if (!file.exists(cf)) return(NULL)
+  de <- new.env(); load(cf, envir = de)
+  mats <- list()
+  for (nm in ls(de)) {
+    o <- get(nm, envir = de)
+    if (is.matrix(o) && !is.null(colnames(o))) {
+      colnames(o) <- gsub("-", ".", colnames(o))
+      mats[[sub("T$", "", nm)]] <- o
+    }
+  }
+  list(can = can,
+       types = e$dataTypes,
+       voom = names(e$dataTypesVoom)[e$dataTypesVoom > 0],
+       clinical = isTRUE(e$cfgTable$clinical),
+       mats = mats)
 }
 
 # ---------------------------------------------------------------------------
@@ -974,22 +1168,34 @@ cmp_stats_tables <- function(a, b, n_pat, tol = CMP_TOL) {
 cmp_expected_diffs <- function(case_id, case_spec, step_id, va, vb) {
   rs <- character()
   if (step_id %in% c("step4a", "step4b", "step4c", "step5")) {
-    if (setequal(va, vb) ||
-        (va %in% c("main", "merged") && vb %in% c("main", "merged"))) {
-      # same integration everywhere: no expected diff
-    } else {
+    if ("main" %in% c(va, vb)) {
       rs <- c(rs, paste0("dataInt differs: main integrates rnaseq.meth only; ",
                          "online/merged integrate all data types"))
+    } else {
+      rs <- c(rs, paste0("online vs merged: different code (merged carries ",
+                         "the O1-O12 fixes; LRA seeded) -> stochastic ",
+                         "outputs differ"))
     }
   }
   if (case_id == "noclin" && step_id == "step5")
     rs <- c(rs, "main requires clinical data, online/merged do not")
+  ## accurate per-case causes for the missing step4/step5 artifacts
+  ## (the 2type/noclin fixtures have 16 events; only tiny is zero-event)
+  if (case_id == "noclin" && step_id %in% c("step4a", "step4b", "step4c"))
+    rs <- c(rs, "noclin case: no clinical data -> cox models never run, so no stats tables exist on any side")
+  if (case_id == "tiny" && step_id %in% c("step4a", "step4b", "step4c", "step5"))
+    rs <- c(rs, paste0("tiny fixture: 8 patients, zero events -> cox models ",
+                       "are degenerate (stats tables absent or empty)"))
+  if (case_id == "2type" && "main" %in% c(va, vb) &&
+      step_id %in% c("step2", "step3", "step4a", "step4b", "step4c", "step5"))
+    rs <- c(rs, paste0("2type case: main hard-codes 3 data types (+ THCA) ",
+                       "and fails at step2, so no downstream main artifacts"))
   if (isTRUE(case_spec$synsig_stats) &&
-      step_id %in% c("step4a", "step4b", "step4c") &&
+      step_id %in% c("step4a", "step4b", "step4c", "step5") &&
       "online" %in% c(va, vb))
     rs <- c(rs, paste0("synsig case: online stats rdas are overwritten with ",
                        "synthetic significant rows before step5 (to execute ",
-                       "the result block), so the step4 stats table ",
-                       "comparison is not informative for this case"))
+                       "the result block), so the step4/step5 comparisons ",
+                       "involving online are not informative for this case"))
   rs
 }

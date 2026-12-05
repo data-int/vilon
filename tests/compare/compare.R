@@ -6,7 +6,7 @@
 #
 #     --cases all|3type,2type,noclin
 #     --versions all|main,online[,merged]
-#     --steps all|step2,step3,step4a,step4b,step4c,step5
+#     --steps all|step1,step2,step3,step4a,step4b,step4c,step5
 #     --force            ignore step memoization
 #     --quiet            less console output
 #
@@ -126,6 +126,7 @@ n_det_mismatch <- 0
 collect_for <- function(case_id, case_spec, vn, cd) {
   ver <- versions[[vn]]
   list(
+    step1 = cmp_collect_step1(cd, ver),
     step2 = cmp_collect_rnk_bpg(cd, ver, "rnk"),
     step3 = cmp_collect_rnk_bpg(cd, ver, "bpg"),
     step4a = list(stats = cmp_collect_stats(cd, "ViLoN", case_spec),
@@ -149,7 +150,28 @@ pair_summary <- function(case_id, va, vb, step_id) {
   B <- collect_for(case_id, cases[[case_id]], vb, cb)
   detail <- list()
 
-  if (step_id == "step2" || step_id == "step3") {
+  if (step_id == "step1") {
+    xa <- A[[step_id]]; xb <- B[[step_id]]
+    if (is.null(xa) || is.null(xb)) {
+      detail$summary <- "no step1 artifacts on one/both sides (step1 is merged-only)"
+      detail$ok <- is.null(xa) && is.null(xb)
+    } else {
+      problems <- character()
+      if (!identical(xa$can, xb$can))
+        problems <- c(problems, paste0("can: ", xa$can, " vs ", xb$can))
+      if (!setequal(xa$types, xb$types))
+        problems <- c(problems, "data types differ")
+      common <- intersect(names(xa$mats), names(xb$mats))
+      for (ty in common) {
+        r <- cmp_bpg_equal(xa$mats[[ty]], xb$mats[[ty]])
+        if (!r$ok) problems <- c(problems, paste0(ty, ": ", r$detail))
+      }
+      detail$summary <- if (length(problems)) paste(problems, collapse = "; ")
+                        else "step1 combined rda + meta agree"
+      detail$ok <- length(problems) == 0 &&
+                   setequal(names(xa$mats), names(xb$mats))
+    }
+  } else if (step_id == "step2" || step_id == "step3") {
     xa <- A[[step_id]]; xb <- B[[step_id]]
     common <- intersect(names(xa), names(xb))
     only_a <- setdiff(names(xa), names(xb))
@@ -178,7 +200,7 @@ pair_summary <- function(case_id, va, vb, step_id) {
       detail$stats <- r$detail
       detail$ok <- r$ok
     } else {
-      detail$stats <- "no stats table on one/both sides (degenerate: zero events in fixture)"
+      detail$stats <- "no stats table on one/both sides (see step outcomes above)"
       detail$ok <- is.null(sa) && is.null(sb)
     }
     kla <- names(A[[step_id]]$clusters); klb <- names(B[[step_id]]$clusters)
@@ -237,7 +259,7 @@ for (case_id in names(cases)) {
         r$comparable <- identical(status[[case_id]][[va]][[step_id]], "ok") &&
                         identical(status[[case_id]][[vb]][[step_id]], "ok")
         cmp_res[[paste(case_id, step_id, va, vb, sep = "|")]] <- r
-        if (step_id %in% c("step2", "step3") && r$comparable && !isTRUE(r$ok))
+        if (step_id %in% c("step1", "step2", "step3") && r$comparable && !isTRUE(r$ok))
           n_det_mismatch <- n_det_mismatch + 1
       }
     }
@@ -258,8 +280,7 @@ md <- c(
   ""
 )
 for (vn in names(versions)) {
-  m <- readLines(file.path(versions[[vn]]$src, "manifest.txt"), n = 6,
-                 warn = FALSE)
+  m <- cmp_manifest_lines(versions[[vn]])
   md <- c(md, sprintf("- **%s**: %s | git `%s` | dirty lines: %s",
                       vn,
                       sub("^source=", "", m[2]),
@@ -321,11 +342,11 @@ for (case_id in names(cases)) {
         va <- names(versions)[i]; vb <- names(versions)[j]
         r <- cmp_res[[paste(case_id, step_id, va, vb, sep = "|")]]
         if (is.null(r)) next
-        if (step_id %in% c("step2", "step3") && !isTRUE(r$comparable)) {
+        if (step_id %in% c("step1", "step2", "step3") && !isTRUE(r$comparable)) {
           tag <- paste0("n/a (step not ok on one/both sides: ",
                         va, "=", status[[case_id]][[va]][[step_id]], ", ",
                         vb, "=", status[[case_id]][[vb]][[step_id]], ")")
-        } else if (step_id %in% c("step2", "step3")) {
+        } else if (step_id %in% c("step1", "step2", "step3")) {
           tag <- if (isTRUE(r$ok)) "EQUAL" else "**MISMATCH**"
         } else {
           tag <- if (length(r$expected_diffs)) "expected-diff" else "check"
@@ -346,7 +367,7 @@ for (case_id in names(cases)) {
 }
 md <- c(md, "", "## Summary", "",
         sprintf("- unexpected outcomes: **%d**", n_unexpected),
-        sprintf("- deterministic (step2/step3) mismatches: **%d**",
+        sprintf("- deterministic (step1/step2/step3) mismatches: **%d**",
                 n_det_mismatch),
         "",
         sprintf("**overall: %s**",
