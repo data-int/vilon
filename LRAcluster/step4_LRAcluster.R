@@ -190,11 +190,20 @@ if (vilon_check_choice("lra", cfgTable$lra, c("lra", "none")) != "lra") {
     types <- c("rnaseq" = "poisson", "meth" = "gaussian",
                "cnvsnp" = "gaussian")
     types <- unname(types[dataTypes])
+    ## deterministic: LRAcluster()'s iterations consume RNG (runif jitter
+    ## in LRAcluster.func.R), so without a seed the latent coordinates
+    ## differ between fresh R processes.  Same seed as step4_ViLoN /
+    ## step4_SNF.
+    set.seed(19340314)
     rlist <- LRAcluster(data = data, types = types, names = names(data),
                         dimension = 2)
 
     ## test multiple cluster numbers
     for (cn in cns) {
+        ## deterministic kmeans initialization: kmeans() draws a random
+        ## start from the global RNG stream, so seed per cn (same seed
+        ## for every cn, mirroring step4_ViLoN / step4_SNF)
+        set.seed(19340314)
         ## cluster patients based on the LRAcluster results
         rclust <- kmeans(t(rlist$coordinate), cn)
         outClusters <- data.frame(sample = names(rclust$cluster),

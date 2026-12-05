@@ -649,12 +649,18 @@ cmp_run_step4c <- function(case_id, case_spec, ver, cd) {
 ## and inherit q.model = the stats row's q.  The harness exports
 ## CMP_TEST_NONSIGNIF=1 in this situation so the block still executes.
 cmp_step5_filter_empty <- function(ver, cd) {
-  thr <- if (ver$layout == "main") 0.05 else {
-    m <- file.path(cd, "meta.T.comPatients.vilon.online.rda")
-    if (!file.exists(m)) 0.05 else {
-      e <- new.env(); load(m, envir = e)
-      as.numeric(e$cfgTable[1, "online.pmodel"])
-    }
+  ## the merged layout names its meta per analysis (can is variable) and
+  ## its config keys drop the `online.` prefix
+  ms <- if (ver$layout == "merged")
+    list.files(cd, pattern = "^meta[.]T[.]comPatients[.][^.]+[.]rda$")
+    else if (file.exists(file.path(cd, "meta.T.comPatients.vilon.online.rda")))
+      "meta.T.comPatients.vilon.online.rda"
+    else character(0)
+  key <- if (ver$layout == "merged") "pmodel" else "online.pmodel"
+  thr <- 0.05
+  if (ver$layout != "main" && length(ms) == 1) {
+    e <- new.env(); load(file.path(cd, ms[1]), envir = e)
+    thr <- as.numeric(e$cfgTable[1, key])
   }
   for (f in list.files(cd, pattern = "-int\\.[A-Za-z]+\\.Rda$")) {
     e <- new.env(); load(file.path(cd, f), envir = e)

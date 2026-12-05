@@ -97,6 +97,20 @@ every bug on this list must be fixed in the merged code itself.**
     `try()` → stats degrade to empty.  The merged version must handle
     zero-event cohorts explicitly (no cox fit, explicit empty stats) instead
     of relying on `try()`.
+ * **O12 — LRA stratification is non-deterministic between runs (unseeded).**
+   `LRAcluster/step4_LRAcluster.R:92,97`: the `LRAcluster()` iterations consume
+   RNG (the `runif` epsilon jitter in
+   `LRAcluster/R/LRAcluster.func.R:152-158`) and
+   `kmeans(t(rlist$coordinate), cn)` draws its random initialization from the
+   global RNG stream — the script sets no seed.  Every fresh R process (i.e.
+   every web-server run) therefore produces different LRA clusters, cox fits
+   and stats for the same input.  Evidence: two fresh runs of the merged
+   step4c gave different LRA stats (one draw had a significant cn4 facet,
+   another had nSig = 0 on all 8 cns).  Fix (merged): `set.seed(19340314)`
+   before `LRAcluster()` and again at the top of each cn iteration before
+   `kmeans()` (the same lineage seed frozen/merged `step4_ViLoN.R` uses per
+   cn).  Verified: two fresh runs → byte-identical `lra.clusters.*.Rda` and
+   stats rda (md5).  Fixed in merged step4c (post-step-4, found during step 5).
 
 ### Cosmetic
 
@@ -143,21 +157,22 @@ every bug on this list must be fixed in the merged code itself.**
 
 | bug | frozen-source shim (test-only) | fixed in merged code? |
 |---|---|---|
-| O1 `is.na` matrix test   | yes (step5)   | ☐ |
-| O2 `$` on NA `d`         | yes (step5)   | ☐ |
-| O3 mixed-col rbind       | yes (step5)   | ☐ |
-| O4 `max()`-on-empty      | yes (step5)   | ☐ |
+| O1 `is.na` matrix test   | yes (step5)   | ✔ (no-op ladder; test sections B-D) |
+| O2 `$` on NA `d`         | yes (step5)   | ✔ (`is.data.frame` + 0-row guards) |
+| O3 mixed-col rbind       | yes (step5)   | ✔ (15-col subsets only) |
+| O4 `max()`-on-empty      | yes (step5)   | ✔ (`max(c(0, ...))` + row guard) |
 | O5 `met`/`meth` typo     | yes (step4 ×3, via `stats$met <- met`) | ✔ |
-| O6 `lracluster`/`lra` KM filename | yes (step5, both KM branches) | ☐ |
+| O6 `lracluster`/`lra` KM filename | yes (step5, both KM branches) | ✔ (prefix map; test section G) |
 | O7 3-token ID parsing    | no (materializer emulates production dot-names) | ✔ at the source (merged step2 emits no `1t_nt.` token; step4 constructs bpg names exactly / parses no positional tokens) |
 | O8 `fullSize` rnaseqT    | no            | ✔ (fullSize = nPatients) |
 | O9 LRA sapply→array      | no (fixtures use unequal shapes) | ✔ (`lapply`) |
 | O10 small-n/zero-event   | no (tiny case = acceptance test for merged) | ✔ (clamps + explicit no-event slot; test section B) |
 | O11 dir.create warn      | no (cosmetic) | ✔ (`showWarnings=FALSE`) |
-| M1 `max(dd$id)`          | yes (main step5) | ☐ |
-| M2 `points()` on NULL    | yes (main step5) | ☐ |
-| M3 hard-coding           | no (cases 2type/noclin = acceptance tests) | ☐ |
-| E1 coxphf 1.13.4         | yes (env pin `CMP_RLIB`) | ✔ step4 (`rownames(dat) <- NULL` before coxphf); step5 pending |
+| O12 LRA unseeded RNG     | no (merged is seeded; two-run md5 check) | ✔ (`set.seed(19340314)` before LRAcluster() and per cn) |
+| M1 `max(dd$id)`          | yes (main step5) | ✔ (dd non-empty by construction; `max(c(0, ...))` guard) |
+| M2 `points()` on NULL    | yes (main step5) | ✔ (`if (nrow(ddd.best) > 0)`) |
+| M3 hard-coding           | no (cases 2type/noclin = acceptance tests) | ✔ (name-based step2, optional clinical, config-driven filter, no lit rows) |
+| E1 coxphf 1.13.4         | yes (env pin `CMP_RLIB`) | ✔ step4 (`rownames(dat) <- NULL` before coxphf; merged step5 fits no cox) |
 
 ## Merge step 1 (done): config contract + code root
 
@@ -557,6 +572,14 @@ the step4a nodeNames agree (40 KEGG names = 40 bpg columns).
   fallback (a NOTE is printed); hard error with remedy when neither
   matches the bpg column count.  The repo's full files are consistent
   (186 = 186 lines).
+* **Post-commit fix — O12 (LRA determinism)**, found during merge
+  step 5 while pinning the step-5 test's expected facet keys:
+  `step4_LRAcluster.R` seeded neither the `LRAcluster()` call (whose
+  iterations consume RNG) nor the per-cn `kmeans()` (random start), so
+  fresh runs gave different LRA clusters/stats.  Now `set.seed(19340314)`
+  before `LRAcluster()` and at the top of each cn iteration; md5-verified
+  identical across fresh runs; the step-4 test was re-run on the seeded
+  code (ALL PASS).  See register entry O12.
 
 Harness note (merge step 7): the merged step4 runs from the run dir
 (CWD = outroot, no CLI args) with `VILON_ROOT` exported at the repo
@@ -564,6 +587,134 @@ root; `CMP_SHIM[["merged"]]` stays NULL — no shims in the merged
 copies.  The `tiny` case (8-patient, zero-event) exercises the O10
 path end-to-end on the merged version and `noclin` the CSV-only path —
 both are merged-version acceptance tests.
+
+## Merge step 5 (done): step5 summary + figures — robust result block
+
+Deliverables: `step5_genFigs.R` (rewritten),
+`tests/test_step5_genFigs.R` (new — 7 sections A-G: 24-pat significant
+run, 8-pat zero-event no-op, 24-pat noclin no-op, filter-empty no-op,
+kmfor=all, kmfor=none, synthetic LRA facet proving the O6 prefix map),
+`LRAcluster/step4_LRAcluster.R` (O12 seed fix — discovered while
+establishing the step-5 test's expected values; see register), and the
+merged branch of `cmp_step5_filter_empty` in
+`tests/compare/lib/compare-lib.R` (pulled forward from step 7: the merged
+meta name is per-analysis, so the filter-empty backstop reads
+`cfgTable$pmodel` from the single `meta.T.comPatients.*.rda` in the run dir).
+
+### Invocation
+
+    Rscript step5_genFigs.R
+
+Run FROM the working root, no arguments; the merged preamble (single
+meta rda, `can` from its name, `cfgTable` from it).  Config keys read:
+`pmodel` (the significance filter — frozen main hard-coded 0.05,
+frozen online read `online.pmodel`), `kmfor` (all/best/none, checked
+with `vilon_check_choice`), `kmin`/`kmax` (the kmfor=all range).
+
+### The explicit no-op ladder
+
+The frozen result block is only reachable through accidents (O1-O4);
+the merged script makes "nothing to summarize" a first-class outcome.
+Each no-op writes `results/nonesig.txt` — line 1 keeps the frozen
+marker text `No significant model found.`, line 2 records the reason
+— and exits 0:
+
+1. no stats tables present (noclin: step4 writes them only with
+   clinical data);
+2. the bound stats frame is not a data frame (rbind error, message
+   printed) or has 0 rows (zero-event cohort) — O2, plus the
+   `seq(NROW())` trap below;
+3. no model has a significant facet (every `log2HRs` empty — the
+   facet expansion yields 0 rows);
+4. no model clears the significance filter (post-filter dd empty).
+
+Everything below the ladder is the significant-model path, where
+`dd` is provably non-empty (O1 by construction — the frozen
+`if (!is.na(dd))` tested `is.na()` on a data frame, a logical matrix).
+
+### The result block
+
+* Facet expansion (frozen math): one row per significant facet
+  (`log2HRs`/`pFacs`/`grSize` split), `absHR = 2^|log2HR|`,
+  `prod = (absHR-1)*grSize/fullSize*1000`, `refSize` from the `[…]`
+  token.
+* O3: the per-method BH adjustment rbinds ONLY the 15-col adjusted
+  subsets (all identical columns); the untouched 20-col stats tables
+  are never re-rbind'd.
+* Filter: `q.model < pmodel`, with the `CMP_TEST_NONSIGNIF` test
+  backstop (a documented harness hook: run the block even when nothing
+  clears the filter — never set in production).
+* Table: `results/significant_model_results.csv`, the frozen 12-col
+  `tabSel`, ordered by -prod.
+* KM curves (kmfor != none): ONLY the methods present in the
+  post-filter table are iterated (`metTypes <- unique(dd$met)` — frozen
+  semantics; a method whose facets all drop out gets no curves), per
+  method `survfit(Surv(time,status)~intF)` on the step4 KM rda's `dat`,
+  `ggsurvplot` (pval + method, rainbow palette, no risk table) to
+  `png(type="cairo")`.  O6: the load uses the met → prefix map
+  (ViLoN→`vilon`, SNF→`snf`, LRAcluster→`lra`) instead of `tolower(met)`.
+  kmfor=best: the -prod-first cn per table method (`km_best_<met>.png`);
+  kmfor=all: every cn whose cluster rda EXISTS (step4 clamps the range to
+  n-1; a NOTE is printed when the config range is clamped), the best cn
+  taking the `km_best_` name (frozen semantics), the rest
+  `km_all_<met>.<cn>.png`.
+* Trade-off figure: `results/comparison.png` — the frozen base-graphics
+  plot (symbol size = product-score, per-method pch, per-method
+  best-model markers, h=0 line), with the O4/M2 guards
+  (`max(c(0, ...))`, `if (nrow(ddd.best) > 0)`).  All figures are
+  cairo PNGs (PNG default; no X11 device — frozen main needed X11 +
+  xvfb, frozen online already used png cairo).
+* O4/M1/M2 fixed as above; the dead frozen label computations
+  (`col.idx`, `allcols`, `labelsAll`, `pchSel`, `labels.uq`,
+  `sel.uq`) are dropped (computed, never used).
+* No literature rows: main's active `litProd` (TCGA ccRCC table) is
+  gone (M3; the literature benchmark becomes opt-in in step 6).
+* `dev.off()` via `on.exit` in both the KM and the figure devices
+  (closes on the normal path AND if plotting errors midway).
+
+### Findings (new, this step)
+
+* **`seq(NROW(d))` on a 0-row frame is `seq(0)` = `c(1, 0)`** — the
+  frozen `d$id <- seq(NROW(d))` assigns a length-2 vector into a
+  0-row frame ("replacement has 2 rows, data has 0").  The zero-event
+  cohort hits this BEFORE any significance logic.  The merged no-op
+  ladder exits first.
+* **ggsurvplot re-evaluates `fit$call$data` outside the calling
+  function's frame.**  `survfit(..., data = kmData$dat)` inside a
+  closure fails with `object 'kmData' not found` when `ggsurvplot`
+  re-evaluates the stored call (the frozen linear script hid this by
+  keeping `kmData` a top-level variable).  The merged script exposes
+  `kmData` in the global env for the plot's lifetime
+  (`assign(..., envir = globalenv())`, removed via `on.exit`).
+* **The fixture's real (SEEDED) data is significant under the default
+  filter**: with pmodel = 1 the 24-patient stats expand to 3 facet rows
+  (ViLoN cn2 q.model 0.031; SNF cn7/cn8 q.model 0.425) — the result block
+  executes on REAL stats, not just the harness's synthetic synsig
+  injection.  LRAcluster's stats hold 8 model rows (all q = 0.513 < 1)
+  but every row has nSig = 0 / empty `log2HRs`, and the facet expansion
+  correctly yields zero rows for it — real-data coverage of the drop
+  path (test section A).  An unseeded RNG draw had once produced a
+  significant LRA cn4 facet; O12's seed pins the deterministic outcome,
+  and test section G's synthetic injection covers the LRA KM path instead.
+* **O12 found while pinning the step-5 expectations** (fixed in step4c,
+  see register): LRA stratification was non-deterministic between fresh
+  R processes — unseeded `LRAcluster()` RNG consumption plus unseeded
+  `kmeans` initialization.  Two fresh runs gave different LRA stats; after
+  `set.seed(19340314)` before `LRAcluster()` and per cn before `kmeans()`,
+  two fresh runs give byte-identical artifacts (md5-verified).  The step-4
+  and step-5 tests were re-run on the seeded code (ALL PASS).
+
+### Harness notes (merge step 7)
+
+* The case expectations already carry `merged = ok6` for all five
+  cases; `CMP_SHIM[["merged"]]` stays NULL — the merged step5 is
+  robust unshimmed.  `cmp_run_step5` runs it from the run dir without
+  xvfb (cairo only), and `cmp_collect_table`/`cmp_collect_figures`
+  already read the merged artifacts (`results/significant_model_results.csv`,
+  `results/*.png`) via the non-main branch.
+* The synsig case's synthetic stats injection stays online-only; on
+  the merged side the real stats clear the filter, so the block
+  executes there without injection.
 
 ## Merge sequence (approved)
 
@@ -577,8 +728,9 @@ both are merged-version acceptance tests.
 4. ~~step4: K/alpha/T from config (defaults 5/0.5/10), cluster range
    `min(kmax, n-1)`, K ≤ n-1, zero-event handling, LRA `lapply` fix (O8, O9,
    O10), `stats$met` (O5).~~ **done** — see "Merge step 4 (done)" above.
-5. step5: robust stats path (O1-O6), PNG default, config-driven filter,
-   clinical optional.
+5. ~~step5: robust stats path (O1-O6), PNG default, config-driven filter,
+   clinical optional.~~ **done** — see "Merge step 5 (done)" above
+   (plus the O12 LRA seed fix in step4c).
 6. Drop TCGA/TCGA2STAT; literature benchmark opt-in.
 7. Wire the `merged` harness version; drive
    `--versions main,online,merged` green (tiny/noclin/2type are the
