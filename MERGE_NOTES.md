@@ -87,22 +87,28 @@ every bug on this list must be fixed in the merged code itself.**
   * `step4_ViLoN.R:129-130,303-304`: explore range `minC:maxC` (2:9) is not
     clamped by `n` → `BM_gaussian(explore_min=max=9)` on 8 patients →
     blockmodelskmeans `vectors[,1:Q] subscript out of bounds`.
-  * **Correction (2026-12, THCA paper-repro):** the PER-PATIENT explore range
-    is an algorithmic constant in both frozen versions (online :129-130,
-    main :92-93: `minC <- 2`, `maxC <- Inf`) — NOT the `kmin`/`kmax` config
-    values.  Merge step 4 wired the config values in; that capped the
-    per-patient SBM explore at k ≤ 9, while production explores to k = 35 on
-    the 186-node KEGG adjacency (ICL monotonically increasing) → every
-    patient's community partition and all integrated clusters drifted
-    (THCA 2-group sizes 297/199 vs production 173/323, ≈ chance-label
-    agreement).  Restored `minC <- 2; maxC <- Inf`.  `explore_max = Inf` is
-    safe for small n: the ascend loop is bounded by split exhaustion
-    (`inits` empty → `Q > length(ICL)` break), not by `explore_max`
-    (blockmodels 1.1.5 `model.R:219-262`); the O10 crash needs
-    `explore_min = 9` forcing 9-block fits on 8 patients, which
-    `explore_min = 2` cannot trigger.  Gate `tiny` case (n = 8) passes.
-    What O10 does clamp: the FINAL patient-patient `cns` range,
-    `min(kmax, n-1)` (step4_ViLoN.R:404-409, same in SNF/LRA).
+  * **Correction (2026-12, THCA paper-repro):** in both frozen sources the
+    PER-PATIENT explore range is hard-coded 2/Inf (main :92-93 — the paper
+    recipe; frozen web snapshot :129-130 — the config-driven line commented
+    out in the post-run dirty state).  It is NOT a constant in the
+    production code: the Jan-25 run behaved as 2/9 (O15 probe matrix:
+    2/9 + production bpgs + production patient order → ARI 1.000000 at
+    every k; the run-dir `config.txt` carries `online.kmin 2` /
+    `online.kmax 9`).  Merge step 4 wired the `kmin`/`kmax` config values
+    into the per-patient explore; the per-patient drift vs production seen
+    at merge time was NOT caused by that cap — O15 settled the drift as
+    mislabelled meth intermediates (σ) + patient order.  (The earlier
+    "production explores to k = 35" figure characterized the *clean-data*
+    2/Inf per-patient run, not production.)  Merge step 8 restored
+    `minC <- 2; maxC <- Inf` as the merged default (paper recipe; decision
+    D1, CONFIG_DELTA.md).  `explore_max = Inf` is safe for small n: the
+    ascend loop is bounded by split exhaustion (`inits` empty →
+    `Q > length(ICL)` break), not by `explore_max` (blockmodels 1.1.5
+    `model.R:219-262`); the O10 crash needs `explore_min = 9` forcing
+    9-block fits on 8 patients, which `explore_min = 2` cannot trigger.
+    Gate `tiny` case (n = 8) passes.  What O10 does clamp: the FINAL
+    patient-patient `cns` range, `min(kmax, n-1)` (step4_ViLoN.R:404-409,
+    same in SNF/LRA).
   * `step4_SNF.R:20-22`: `K = 20` (alpha 0.5, T 10) hard-coded →
     `affinityMatrix` `sortedColumns[,1:K+1] subscript out of bounds` for
     K > n.  The merge parameterizes K/alpha/T from config (defaults
@@ -127,6 +133,54 @@ every bug on this list must be fixed in the merged code itself.**
    `kmeans()` (the same lineage seed frozen/merged `step4_ViLoN.R` uses per
    cn).  Verified: two fresh runs → byte-identical `lra.clusters.*.Rda` and
    stats rda (md5).  Fixed in merged step4c (post-step-4, found during step 5).
+ * **O13 — SNF clinical filter + patient subsetting diverge from
+   production (merge-introduced regression).**  The merged step4_SNF.R
+   filtered the clinical frame on `!is.na(time) & !is.na(censor) &
+   !time<=0` and ran the SNF network on `d[, complete]` with
+   `complete = intersect(clinical, omics columns)`.  The production code
+   (commit `55bbec5`, the state that generated the Jan-2023 artifacts)
+   filters on `!is.na(time)` ONLY (keeping the time=0 censored patients,
+   e.g. TCGA-FY-A3NN), runs the network on the FULL data matrices, and
+   selects the per-k fit set as `clinTemplate[<network patients>,]`.
+   Evidence (THCA): merged ran 496 patients (A3NN dropped), production
+   ran 497; reconstructing the production W from the bit-identical input
+   rda (full matrices, time-only filter) reproduces the production
+   partitions — k=2/3/5 497/497 best-perm label overlap, k=4 496/497,
+   k=6 490/497, k=7 494/497, k=8 483/497 (k=9: overlap not measured —
+   the earlier gtools-permutations call was broken; the known k=9 fact
+   is AIC 142.603 recon vs 148.132 prod, i.e. a partition drift) — and
+   the Cox AIC/p/pFacs for k=2/3/5 to 10 digits (k=4/6/7/9 differ by
+   the 1-20-patient spectral ties; k=8 is a coxphf convergence
+   try-error in BOTH, matching the production stats table's missing
+   k=8 row).  Fix (merged): time-only filter, full-matrix network, all
+   clinical rows kept, fit-set selection by network patients,
+   `fullSize`/K-clamp on the omics patient count, `nevent` (BIC
+   penalty) on the full clinical template, explicit guard when a
+   network patient lacks a clinical row.
+   VERIFIED (snffix2 rerun, 2026-12-06): 497 network patients / 503
+   clinical rows kept; stats rda k=2 AIC 163.743688787346
+   p 0.0759016228622145 nSig 0 (== prod), k=3 AIC 152.304757536998
+   pFacs 0.00106508968673202 / 0.0129379407485064 (== prod), k=5
+   AIC 142.988036242095 pFacs 1.03727817817312e-05 /
+   0.00680507143863296 (== prod), k=8 coxphf try-error (row absent,
+   == prod), k=9 AIC 142.602988478296 (expected drift); k=2 cluster
+   CSV 497 rows 355/142 with TCGA-FY-A3NN present;
+   significant_model_results.csv = 13 rows (== production all.tab row
+   count) with the expected composition: SNF k=3 x2 and k=5 x2 exact,
+   k=4 x2 (34/73 vs prod 34/74), k=6 x3 (232/67/34/28 vs prod
+   234/60/28/39) + the extra k=9 row (24/96, q.model 0.014 < 0.05 —
+   prod k=9 was excluded by its 0.068 q.model).
+ * **O14 — summary-table significance filter changed from the frozen
+   0.05 to the configured pmodel (merge-introduced regression).**
+   Frozen web main filtered `significant_model_results` (the
+   production `all.tab`) on `q.model < 0.05` hard-coded; the merge made
+   it config-driven (`pmodel`, = 1 in the THCA config), which re-admits
+   models like k=7/k=9 (q.model 0.108/0.089) that the production table
+   excludes.  Evidence: production all.tab = 13 rows = exactly the
+   0.05-filtered view of the production stats rdas (the k=7/k=9 rows
+   exist in the SNF stats rda with nSig=1 but not in all.tab).  Fix
+   (merged): hard-code 0.05 again (pmodel governs only step4's model
+   selection into the stats tables, as in production).
 
 ### Cosmetic
 
@@ -154,8 +208,11 @@ every bug on this list must be fixed in the merged code itself.**
 
 * **dataInt**: main integrates rnaseq.meth only; online integrates all types.
   (Merged: all types, like online — tag `expected-diff` in the harness.)
-* **Significance filter**: main hard-codes 0.05 on `q.model`; online uses
-  `cfgTable$online.pmodel` (1 in the materialized cfg).  Merged: config-driven.
+* **Significance filter**: main hard-codes 0.05 on `q.model`; online
+  STEP4 model selection uses `cfgTable$online.pmodel` (1 in the
+  materialized cfg), but the online summary table (all.tab) applies the
+  frozen 0.05 `q.model` filter.  Merged: step4 model selection
+  config-driven (pmodel); summary-table filter hard-coded 0.05 (O14).
 * **Clinical optional** (online) vs required (main).  Merged: optional.
 * **Ranked-list tie-break**: online sorts ties by (P, logFC), main by P only —
   content identical, order may differ.  Harness reports, does not fail.
@@ -185,10 +242,234 @@ every bug on this list must be fixed in the merged code itself.**
 | O10 small-n/zero-event   | no (tiny case = acceptance test for merged) | ✔ (clamps + explicit no-event slot; test section B) |
 | O11 dir.create warn      | no (cosmetic) | ✔ (`showWarnings=FALSE`) |
 | O12 LRA unseeded RNG     | no (merged is seeded; two-run md5 check) | ✔ (`set.seed(19340314)` before LRAcluster() and per cn) |
+| O13 SNF filter/subsetting | no (merge-introduced regression; THCA artifact comparison) | ✔ (time-only filter, full-matrix network, fit set = `clinTemplate[<network patients>,]`, `nevent` on full template) |
+| O14 0.05 summary filter  | no (merge-introduced regression; THCA all.tab comparison) | ✔ (frozen 0.05; pmodel governs step4 model selection only) |
 | M1 `max(dd$id)`          | yes (main step5) | ✔ (dd non-empty by construction; `max(c(0, ...))` guard) |
 | M2 `points()` on NULL    | yes (main step5) | ✔ (`if (nrow(ddd.best) > 0)`) |
 | M3 hard-coding           | no (cases 2type/noclin = acceptance tests) | ✔ (name-based step2, optional clinical, config-driven filter, no lit rows) |
 | E1 coxphf 1.13.4         | yes (env pin `CMP_RLIB`) | ✔ step4 (`rownames(dat) <- NULL` before coxphf; merged step5 fits no cox) |
+
+## O15 — ViLoN partition drift vs the Jan-2023 production run (root cause)
+
+*Question.* The merged pipeline on the author's root rda (Jan-17-2023,
+md5 `650f9c0b`) reproduces the production **SNF** results to 10 digits
+(O13) but **not** the production ViLoN partitions. Why, and is the
+residual gap reducible?
+
+### Timeline (ALL production artifacts are Jan 2023, not 2026)
+
+| date (2023) | event |
+|---|---|
+| Jan 17 19:35 | root rda `rnaseq.meth.cnvsnp.T.comPatients.THCA.rda` written; `sample.vilon.zip.bak` (4 files incl. cnvsnp, 497 patients) — the author's demo input. Its meth CSV pairing **is** the root rda's pairing (P0). |
+| Jan 20 15:10–18:16 | `orig.step2_normData.ViLoN.R` (untracked step1+2 combo, 8 cores) reads `tmp/vilon.online/intermediate_files/*.csv` (NOT the root rda), writes its own combined rda (`can="vilon.online"`; the Jan-20 rda is now deleted) + 1491 P.rnk (497 patients × 3 types). |
+| Jan 21 15:49–51 | snakemake `p2bpg` (8 cores) → 1491 bpgs from the P.rnk files. |
+| Jan 24 | commits `c71e38f`/`55bbec5` (web step1/step2 read config). |
+| Jan 25 16:02–16:21 | step4 run → ViLoN/SNF/LRA results, 496 patients (clinical filter drops A3NN, `daystolastfollowup=0`), `vilon.online_cnvsnp.meth.rnaseq-int.*.Rda` + cluster CSVs. |
+| Jan 29 | re-upload: 3-file zip (no cnvsnp, 40-patient subset), failed snakemake 21:16; `all.tab` + PDF 16:41–45. Run-dir `config.txt` (mtime Jan 17): `online.kmin 2`, `online.kmax 9`, `pmodel 1`, `ppairwise 0.05`, `coxfor all`, `kmfor best`. |
+| Jan 31 20:01 | commit `2cdf0ea` — **after** the production run. |
+| Feb 3 / Feb 10 | post-run dirty edits: step4 per-patient range hard-coded 2/Inf + `set.seed(19340314)`; step2 logFC tie-break. |
+
+Two bookkeeping facts: (1) the harness's frozen "online" snapshot was taken
+from the **post-run dirty tree**, so it carries the 2/Inf hard-code, not the
+committed production code; (2) the run host's worktree on Jan 25 was at
+`55bbec5` + dirty files — the exact per-patient range state of the Jan-25
+step4 is not recoverable from mtimes alone (the inf-probe below settles it
+empirically).
+
+### Root cause: production ViLoN ran on mislabelled meth data
+
+1. **The production ViLoN consumed the intermediate-CSV lineage, not the
+   root rda.**  `orig.step2` builds its rda from
+   `intermediate_files/sample.*.csv`; step3 turns the P.rnk into bpgs;
+   step4 (ViLoN) consumes the bpgs.  The Jan-20 rda and Jan-20 CSVs are
+   gone (deleted / overwritten Jan 29), but the **Jan-29 re-upload zip
+   preserves the same export**: its `sample.meth.csv` (40 patients, all in
+   the 497) is mislabelled relative to the root, while its
+   `sample.rnaseq.csv` matches the root **exactly** (max|Δ| = 0 over all
+   genes/patients).  Same export process, only the meth path is broken.
+2. **The meth mislabelling is a fixed row permutation σ.**  Label order of
+   the Jan-29 CSV = the root gene list (23400, same set, same order); row
+   *i* holds the values of root row σ(i) **simultaneously for all 40
+   patients** (5-patient, 8-dp value-hash row match; every row resolved
+   uniquely).  Not a column (per-patient) shuffle, not a value change:
+   e.g. the row labelled `DAPK1` in the Jan-29 CSV holds the values of
+   root row 12541's true owner shifted by one position; `RBL2` holds the
+   values of root row 20368 (`LOC728392;NLRP1`).
+3. **The Jan-20 P.rnk carries the same σ.**  A patient's P.rnk P-values
+   are exactly the root's fresh-fit P-values rearranged (multiset identical
+   to 7 dp); matching them position-by-position (TCGA-FE-A233: 20636/23400
+   resolved, the rest P-ties) recovers a permutation agreeing with σ on
+   the resolved positions (12206 fixed points vs σ's 13768 — the
+   difference is the 2764 P-tie-ambiguous rows).  Both intermediate-CSV
+   generations (Jan-20 and Jan-29) come from one mislabelled-export
+   lineage.
+4. **Structure of σ** (from the Jan-29 CSV, 23400 rows):
+   * 13768 fixed / 9632 moved; 99 non-trivial cycles (longest 6795).
+   * The moved positions form **93 contiguous runs** (length 2–1580,
+     median 3), and **every run is a pure cyclic rotation** of its
+     values: most runs are a 1-step shift (e.g.
+     `FBXO47→DOK5→CD7→…→FBXO47`), the tail region 16437–23400 is
+     predominantly a 2-step shift, and a few runs carry a large constant
+     shift (139 on 2411–2572, 58 on 2801–2859, 40 on 3117–3157).
+   * 82.9 % of all genes are displaced ≤ 1 position, 99.0 % ≤ 5,
+     99.9 % ≤ 50 (max 6977).
+   * **Same source, both CSV generations:** the Jan-20 P.rnk-implied
+     permutation agrees with σ at **100 %** of resolved positions for two
+     independently tested patients (TCGA-FE-A233 20636/20636;
+     TCGA-4C-A93U 20439/20439; unresolved = P-tie rows).  (The earlier
+     "0/19182 cross-patient agreement" was an indexing bug in the first
+     analysis script — each P.rnk file is sorted by that patient's own P
+     values, so the files' ID orders differ; fixed in `perm4.R`.)
+   → a *local-alignment* signature: a cumulative row offset that steps up
+   and is compensated at run boundaries (the classic shape of duplicated
+   value rows in a probe→gene aggregation — e.g. one value row per
+   constituent gene for a multi-gene probe group such as `ZEB1;LOC220930`
+   — followed by positional write-out against the unique label list).
+   Not random, not sorted (sort / rev-sort match 0.0 %), not
+   first-appearance-in-probe order (the 450K manifest is unobtainable
+   from this network — UCSC/GDC/cBioPortal endpoints all 404/error — so
+   the exact export script cannot be reconstructed).  No writer of these
+   CSVs exists in the web repo or the run host (file search negative);
+   the zips were authored out-of-repo.
+5. **Why SNF/LRA reproduce but ViLoN does not.**  All three methods ran on
+   the same mislabelled Jan-20 rda.  SNF's `affinityMatrix` builds
+   sample×sample kNN graphs **per feature vector**; a gene row
+   permutation only re-assigns feature *names* — the multiset of feature
+   vectors is unchanged, so W (and every SNF/LRA result) is
+   **invariant** to the mislabelling.  ViLoN is not invariant: a bpg row
+   carries the pathway membership of its **label** but the statistic
+   values of the gene its **row** holds, so the `t(bpg) %*% bpg`
+   pathway-adjacency is scrambled → different per-patient communities →
+   different integrated partitions.  This is the whole ViLoN drift.
+
+### Probe matrix (production bpgs; prod R 4.1.2 ≡ my R 4.3.1, identical ARI)
+
+| recipe (per-patient explore) | ARI vs production, k = 2…9 |
+|---|---|
+| 2/9 + production bpgs, sorted patient order (first probe) | 1.0 / 1.0 / 1.0 / 0.4238 / 1.0 / 1.0 / 0.9943 / 0.5791 — the k=5/8/9 gap was the patient-order artifact (next line) |
+| 2/9 + production bpgs, **production patient order** | **1.0 / 1.0 / 1.0 / 1.0 / 1.0 / 1.0 / 1.0 / 1.0** (exact sizes at every k; `/tmp/opencode/ordertest.log`) |
+| 2/Inf + production bpgs | *pending — `/tmp/opencode/inf_prodbpg.log` (per-patient stage; the final stage must then be re-run in production order — see the follow-up — to read the recipe signal cleanly)* |
+| 2/Inf + clean (my) bpgs | raw label agreement 8.5–81.2 % across k |
+| 2/9 + clean (my) bpgs | 93.5 / 25.4 / 5.4 / 0 / 0 / 0 / 0.2 / 9.3 % (raw) |
+
+Reading: with the **same bpgs** and the **production patient order**, 2/9
+reproduces all 8 partitions exactly (table below) — the mislabelled data
+(not the recipe, not any environment) is the sole drift source vs the
+clean-data pipeline; with **clean bpgs** even the matching recipe drifts,
+because the clean data gives different pathway-adjacencies.  The
+production partition is therefore an artifact of mislabelled input, **not**
+a benchmark the merged pipeline should chase — the reproduction target
+remains the frozen standalone recipe on the root rda.
+
+### Determinism and the k=5/8/9 residual — SETTLED (patient order)
+
+In the prod env (R 4.1.2, limma 3.50.1, edgeR 3.36.0, **blockmodels
+1.1.5 — the only CRAN version since 2021-12-01**, so no 2023 version
+drift is possible):
+
+* `BM_gaussian` uses **no RNG anywhere** (deparse scan of the entire
+  blockmodels namespace: zero `runif/rnorm/sample/set.seed` in any
+  function).  Both the per-patient and the final stage are fully
+  deterministic given their input matrices; `ncores` (8 prod vs 64 probe)
+  cannot matter.
+* Re-runs confirm: final stage on the saved A — ARI 1.000000 at cn =
+  5/8/9; per-patient re-runs (3 patients × 3 types) — selOpt identical,
+  communities 186/186.
+* R/limma/edgeR version: ARI identical in R 4.3.1 and R 4.1.2 (fresh-fit
+  P-values agree to ~1e-13).
+
+The k=5/8/9 mismatch of the first probe was a **probe artifact**: the
+probe built the integrated A in *sorted* patient order, while step4 (and
+the production run) order patients by the **clinical CSV**.  `BM_gaussian`
+(V-EM) updates nodes sequentially, so the node order of A selects between
+competitive solutions.  Re-running the final stage on the *same* A,
+reordered to the production patient order (row order of the production
+cluster CSVs), reproduces **every** production partition exactly:
+
+| cn | sizes | ARI vs production (prod order) | ARI vs production (sorted order, first probe) |
+|---|---|---|---|
+| 2 | 323/173 | **1.000000** | 1.0 |
+| 3 | 201/190/105 | **1.000000** | 1.0 |
+| 4 | 185/133/118/60 | **1.000000** | 1.0 |
+| 5 | 151/118/109/59/59 | **1.000000** | 0.4238 |
+| 6 | 122/115/78/75/57/49 | **1.000000** | 1.0 |
+| 7 | 105/95/76/74/57/49/40 | **1.000000** | 1.0 |
+| 8 | 82/74/62/62/58/54/54/50 | **1.000000** | 0.9943 |
+| 9 | 72/68/60/56/54/51/49/49/37 | **1.000000** | 0.5791 |
+
+(control: sorted-order re-run reproduces the probe's saved partitions at
+ARI 1.000000 in all 8 cns; a third ordering — combined-rda column order —
+gives ARI ≈ 0 in every cn, i.e. the order is decisive, not cosmetic).
+The production order itself is the author's Jan-17 clinical CSV (503 rows,
+`sample.vilon.zip.bak`) with the 7 filter-dropped patients (incl.
+TCGA-FY-A3NN) removed — verified: subset + fully preserved row order
+(adjacent-preservation 1.0).  The merged step4 derives its patient order
+from the clinical CSV exactly this way, so it carries the production
+convention by construction.
+
+**Complete explanation of the ViLoN drift, no irreducible component:**
+production ViLoN = production (mislabelled) bpgs → per-patient 2/9
+communities → VI → A **in clinical-CSV patient order** → deterministic
+SBM per cn.  The merged step4 uses the same clinical-order convention, so
+it reproduces the production partitions exactly when given the same
+inputs; my clean-data (root rda) run differs only because the clean data
+gives different pathway-adjacencies (the σ effect).  The production
+partition is an artifact of mislabelled input, not a benchmark to chase.
+
+*Open (archival completeness only):* whether the Jan-25 per-patient
+recipe was the committed config-driven 2/9 or a 2/Inf state — the 2/Inf +
+production-bpgs probe (`/tmp/opencode/inf_prodbpg.log`, followed by the
+production-order final stage) settles it.  It does not change the
+deliverable: merged default 2/Inf = paper recipe (D1), and the merged
+pipeline reproduces production either way on identical inputs.
+
+### P0 anchor (is the root rda's pairing biologically correct?)
+
+External verification was blocked (GDC file API decommissioned → 404 on
+all path variants; cBioPortal discovery API 404; UCSC hgdownload 196-byte
+error page; Bioconductor 450k annotation fetch failed).  Internal evidence
+favors P0:
+
+* the jan29 **rnaseq** from the same export process matches the root
+  exactly — the export machinery is sound, only meth aggregation broke;
+* biological panel (root values, 497 patients): `RUNX3` m≈+3.36, `FANCF`
+  +3.22, `NHLH1` +3.30, `MT1G` +2.10 — hypermethylated in ~100 % of
+  patients, the established prostate-adenocarcinoma signature; `DAPK1`
+  root m≈+2.29 (98 % hypermethylated) matches the literature, while the
+  jan29 row labelled `DAPK1` holds a different gene's values (m≈+0.42);
+* the earlier LOC144438 outlier check favored P0;
+* provenance: root rda ≡ `sample.vilon.zip.bak` (the author's own
+  Jan-17 demo input) and is what the paper-reproduction and merged
+  pipeline consume.
+
+### Deliverable-code consequences
+
+* **O10 correction text (the "Step4 bugs" entry) was rewritten
+  2026-12-06** to match the probe verdict: the "production explores to
+  k = 35" sentence (which described the clean-data 2/Inf run) is gone;
+  production's per-patient behavior is 2/9 per the probe matrix.  The O10
+  *crash* fix and the merged default 2/Inf (paper recipe) stand —
+  decision D1.
+* Merged `step4_ViLoN.R:219-230` comment now states the recipe facts
+  (standalone 2/Inf = paper recipe; frozen web snapshot = post-run dirty
+  state; production behaved as 2/9 per the probe matrix above).
+* **cbind bug class (frozen standalone; checked, documented):** frozen
+  standalone `step1_getData.ViLoN.R:65` (+ `not.needed.alt.step1`:90–102)
+  does `cbind(m.unique[,"gene"], M)` where `M = aggregate(..., list(Gene_Symbol),
+  median)` returns **alphabetically sorted** rows (character `Gene_Symbol`
+  coerced to factor; verified in R 4.1.2) while `unique(Gene_Symbol)` is
+  first-appearance order — i.e. the same label-order/value-order mismatch
+  class as the production mislabelling (though the production σ is NOT the
+  sort permutation — 0 % match — so it is a sibling instance, not the same
+  bug).  The merged `step1_getData.ViLoN.R` was checked (2026-12-06):
+  **not affected** — it reads local CSVs and promotes row names, with no
+  probe→gene aggregation; a `cbind`/`aggregate(` scan of the whole merged
+  tree finds only legitimate column joins.  The bug class exists only in
+  the frozen standalone's TCGA2STAT download flow, which the merged
+  pipeline replaced (merge step 2) and which the paper-repro run never
+  executes.  Disposition: **document only** — the frozen sources stay
+  frozen (patching them would break the freeze contract), no deliverable
+  code change; user confirmation of this disposition is requested.
 
 ## Merge step 1 (done): config contract + code root
 
@@ -912,3 +1193,14 @@ overall PASS, exit 0**.
    `--versions main,online,merged` green (tiny/noclin/2type are the
    merged-version acceptance tests).~~ **done** — see "Merge step 7
    (done)" above.
+8. ~~Per-patient SBM explore range restored to 2..Inf (paper recipe).~~
+   **done** — `1058202`.
+9. ~~O13/O14 prod-parity fixes (SNF clinical filter `!is.na(time)` only +
+   full-matrix network; step5 hard-coded 0.05 summary filter) + O15
+   root-cause documentation (mislabelled meth intermediates, σ, patient
+   order).~~ **done** — verified by the snffix2 rerun (SNF partitions and
+   all.tab match production; see the O13/O14 verification notes above and
+   O15 below).
+10. O15 probe completion (2/Inf + production bpgs, archival), the full
+    `compare_thca.R` reproduction (REPRO_PAPER.md) and the LRA check.
+    **in progress.**

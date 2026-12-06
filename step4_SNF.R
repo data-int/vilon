@@ -74,7 +74,9 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
     align_clinical <- function(clinical, samAll) {
         samC <- rownames(clinical)
         if (length(intersect(samC, samAll)) > 0) {
-            clinical <- clinical[intersect(samC, samAll), , drop = FALSE]
+            ## O13: keep ALL clinical rows (production semantics: the
+            ## per-k fit set is selected below by the network's patients,
+            ## not by a clinical/omics intersection up front)
             return(clinical)
         }
         doted  <- sub("[-]", ".", samC)
@@ -126,36 +128,47 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
                                sex    = as.numeric(grab("gender")),
                                age    = as.numeric(grab("yearstobirth")),
                                stage  = as.character(grab("pathologicstage")))
+                        ## O13: production filters on !is.na(time) ONLY.
+                        ## The extra !is.na(censor) / !time<=0 filters
+                        ## dropped the time=0 censored patients (e.g.
+                        ## TCGA-FY-A3NN), shrinking the fit set from 497
+                        ## to 496 and shifting every SNF partition.
+                        ## (step4_ViLoN keeps its own, correct, frozen
+                        ## filters.)
         clinical <- clinical[!is.na(clinical$time), ]
-        clinical <- clinical[!is.na(clinical$censor), ]
-        clinical <- clinical[!clinical$time <= 0, ]
         rownames(clinical) <- clinical$sample
     }
 
-    ## common patients: clinical (when present) intersected with the
-    ## columns of EVERY data type (SNF fuses all of them)
+    ## O13: production ran the network on the FULL data matrices (every
+    ## column of the combined rda; all data types must share the exact
+    ## same patient columns) and kept ALL clinical rows.  The per-k fit
+    ## set is then clinTemplate[<network patients>,] below.
     samAll <- colnames(Data[[paste0(dataTypes[1], "T")]])
     for (type in dataTypes)
-        samAll <- intersect(samAll, colnames(Data[[paste0(type, "T")]]))
+        if (!identical(colnames(Data[[paste0(type, "T")]]), samAll))
+            stop("data type '", type, "' does not share the exact patient ",
+                 "columns of '", dataTypes[1], "' (all data types must ",
+                 "cover the same patients)")
+    nPatients <- length(samAll)
     if (hasClinical) {
         clinical <- align_clinical(clinical, samAll)
-        complete <- intersect(rownames(clinical), samAll)
+        complete <- rownames(clinical)
         clinTemplate <- clinical[complete, ]
     } else {
         complete <- samAll
     }
-    nPatients <- length(complete)
     if (nPatients < 2)
         stop("SNF needs at least 2 patients (found ", nPatients, ")")
-    cat("Common patients across", length(dataTypes), "data types:",
-        nPatients, "\n")
+    cat("Patients in the data matrices:", nPatients,
+        if (hasClinical) paste0(" (clinical rows kept: ", nrow(clinical), ")")
+        else "", "\n")
 
     dataInt <- dataTypes
 
     ## Calculate distance matrices (euclidean; for continuous data
     ## standard normalization is recommended before SNF)
     normData <- lapply(Data[paste0(dataTypes, "T")], function(d) {
-        standardNormalization(t(d[, complete]))
+        standardNormalization(t(d))
     })
 
     ## pair-wise distance -> k-NN similarity graphs
@@ -198,6 +211,9 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
         if (hasClinical) {
             ## make sure both objects have the same patient order
             dat <- clinTemplate[rownames(comm.SNF), ]
+            if (anyNA(dat$time))
+                stop("SNF: ", sum(is.na(dat$time)), " network patient(s) ",
+                     "have no clinical row")
             dat <- cbind(dat, comm.SNF$int)
             colnames(dat)[length(colnames(dat))] <- "int"
             ## refactor to the factor with most patients
@@ -210,8 +226,8 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
 
             ## zero-event (or single-patient) cohorts cannot fit a cox
             ## model; store an explicit try-error slot (O10)
-            nevent <- sum(dat$censor)
-            if (coxfor != "none" && nevent > 0 && nrow(dat) > 1) {
+            nevent.fit <- sum(dat$censor)
+            if (coxfor != "none" && nevent.fit > 0 && nrow(dat) > 1) {
                 rownames(dat) <- NULL # E1: keep barcode rownames out of coxphf
                 fits[['int']][[cn]] <- list(try(coxphf(Surv(time, status)~intF, data=dat)));
             } else {
@@ -223,6 +239,10 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
 
     if (hasClinical) {
         options(opt.prev);  ## revert to as before
+
+        ## O13: the production BIC penalty uses the number of events in
+        ## the FULL clinical template (all rows), not just the fit set
+        nevent <- sum(clinTemplate$censor)
 
         pvalThr <- as.numeric(cfgTable$pmodel)
         probThr <- as.numeric(cfgTable$ppairwise)

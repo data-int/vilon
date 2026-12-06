@@ -221,10 +221,13 @@ names(ppClust) <- c(dataTypes)
 ## so we just take the best ICL per patient.  This range is an algorithmic
 ## constant of the per-patient community detection, NOT the kmin/kmax
 ## config (which sets the final patient-patient stratification range
-## below): both frozen versions hardcoded 2/Inf here, and the paper's
-## results were produced with it (repro 2026-12: explore_max=9 instead
-## of Inf changed every patient's community partition and with it the
-## integrated clusters).
+## below).  The frozen standalone (paper) step4 hardcodes 2/Inf and the
+## paper's results were produced with it; the frozen web step4 snapshot
+## instead carries the post-run dirty state (2/Inf hard-coded, the
+## config-driven line commented out).  The Jan-25-2023 production run
+## behaved as 2/9: the 2026-12 probe (2/9 + production bpgs + production
+## patient order) reproduces ALL 8 production ViLoN partitions at ARI
+## 1.000000 with exact cluster sizes (see MERGE_NOTES O15).
 minC <- 2
 maxC <- Inf
 

@@ -18,11 +18,13 @@
 ##     Rscript step5_genFigs.R
 ##
 ##   Run FROM the working root (the directory holding the single
-##   meta.T.comPatients.<can>.rda).  Nothing is hard-coded: the cancer
-##   type, the significance filter (pmodel), the KM toggle (kmfor) and
-##   the cluster range (kmin/kmax) all come from the step1 meta rda.
-##   Clinical data is optional: without it step4 writes no stats tables
-##   and this step is a clean no-op.
+##   meta.T.comPatients.<can>.rda).  The cancer type, the KM toggle
+##   (kmfor) and the cluster range (kmin/kmax) come from the step1 meta
+##   rda; the summary-table significance filter is the frozen main's
+##   hard-coded q.model < 0.05 (O14; pmodel only governs step4's model
+##   selection into the stats tables).  Clinical data is optional:
+##   without it step4 writes no stats tables and this step is a clean
+##   no-op.
 ##
 ##   The code root is located via VILON_ROOT or the CWD, see
 ##   vilon_common.R.
@@ -126,15 +128,19 @@ step5 <- function() {
     dd <- if (length(adjusted.res) > 1) do.call(rbind, adjusted.res)
           else adjusted.res[[1]]
 
-    ## -- significance filter (config-driven; frozen main hard-coded 0.05) --
-    ## CMP_TEST_NONSIGNIF is a test backstop so the harness can execute the
-    ## result block even when nothing clears the filter.
-    pmodel <- as.numeric(cfgTable$pmodel)
-    dd <- dd[as.numeric(dd$q.model) < pmodel |
+    ## -- significance filter (frozen main hard-coded 0.05) --
+    ## O14: the frozen web main filtered the summary table on
+    ## q.model < 0.05 regardless of the configured pmodel (pmodel only
+    ## governs step4's model selection into the stats tables).  The
+    ## production THCA all.tab (13 rows) is exactly the 0.05-filtered
+    ## view of the stats tables (e.g. the k=7/k=9 models with
+    ## q.model > 0.05 stay in the stats Rda but not in the table).
+    ## CMP_TEST_NONSIGNIF is a test backstop so the harness can execute
+    ## the result block even when nothing clears the filter.
+    dd <- dd[as.numeric(dd$q.model) < 0.05 |
              Sys.getenv("CMP_TEST_NONSIGNIF") == "1", ]
     if (nrow(dd) == 0)
-        return(nonesig(sprintf(paste0("no model clears the significance ",
-                                      "filter (q.model < %s)"), pmodel)))
+        return(nonesig("no model clears the significance filter (q.model < 0.05)"))
 
     ## O1: the frozen `if (!is.na(dd))` tested is.na() on a data.frame
     ## (a logical matrix) and errored in EVERY world where models were
