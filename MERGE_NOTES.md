@@ -348,7 +348,7 @@ empirically).
 |---|---|
 | 2/9 + production bpgs, sorted patient order (first probe) | 1.0 / 1.0 / 1.0 / 0.4238 / 1.0 / 1.0 / 0.9943 / 0.5791 — the k=5/8/9 gap was the patient-order artifact (next line) |
 | 2/9 + production bpgs, **production patient order** | **1.0 / 1.0 / 1.0 / 1.0 / 1.0 / 1.0 / 1.0 / 1.0** (exact sizes at every k; `/tmp/opencode/ordertest.log`) |
-| 2/Inf + production bpgs | *pending — `/tmp/opencode/inf_prodbpg.log` (per-patient stage; the final stage must then be re-run in production order — see the follow-up — to read the recipe signal cleanly)* |
+| 2/Inf + production bpgs, **production patient order** | 0.7059 / 0.5331 / 0.4925 / 0.3554 / 0.3290 / 0.2935 / 0.4016 / 0.3940 — 2/Inf with production's own bpgs still drifts substantially; the 2/Inf fused A itself differs from the 2/9 A (max element |diff| 0.135) (per-patient stage `/tmp/opencode/inf_prodbpg.log`, production-order final stage `/tmp/opencode/infprodorder.log`, prod R 4.1.2, 64 cores; note: that log's "sorted" column is positional-misalignment garbage — only the prod-order column is valid) |
 | 2/Inf + clean (my) bpgs | raw label agreement 8.5–81.2 % across k |
 | 2/9 + clean (my) bpgs | 93.5 / 25.4 / 5.4 / 0 / 0 / 0 / 0.2 / 9.3 % (raw) |
 
@@ -356,7 +356,11 @@ Reading: with the **same bpgs** and the **production patient order**, 2/9
 reproduces all 8 partitions exactly (table below) — the mislabelled data
 (not the recipe, not any environment) is the sole drift source vs the
 clean-data pipeline; with **clean bpgs** even the matching recipe drifts,
-because the clean data gives different pathway-adjacencies.  The
+because the clean data gives different pathway-adjacencies.  The 2/Inf
+row (completed 2026-12-06) shows the recipe itself matters on production
+inputs: even with production's own bpgs and order, 2/9 lands at ARI
+1.0 × 8 while 2/Inf lands at ARI 0.29–0.71 — **production behaved as
+2/9**, and the verdict is now probe-verified on every matrix cell.  The
 production partition is therefore an artifact of mislabelled input, **not**
 a benchmark the merged pipeline should chase — the reproduction target
 remains the frozen standalone recipe on the root rda.
@@ -416,10 +420,15 @@ inputs; my clean-data (root rda) run differs only because the clean data
 gives different pathway-adjacencies (the σ effect).  The production
 partition is an artifact of mislabelled input, not a benchmark to chase.
 
-*Open (archival completeness only):* whether the Jan-25 per-patient
-recipe was the committed config-driven 2/9 or a 2/Inf state — the 2/Inf +
-production-bpgs probe (`/tmp/opencode/inf_prodbpg.log`, followed by the
-production-order final stage) settles it.  It does not change the
+*Open (archival completeness only) — RESOLVED 2026-12-06:* the 2/Inf +
+production-bpgs probe (per-patient `/tmp/opencode/inf_prodbpg.log`,
+production-order final stage `/tmp/opencode/infprodorder.log`, prod R
+4.1.2) gives ARI 0.29–0.71 vs production (k=2 0.706, k=3 0.533,
+k=4 0.493, k=5 0.355, k=6 0.329, k=7 0.294, k=8 0.402, k=9 0.394), with
+the 2/Inf fused A itself differing from the 2/9 A (max element |diff|
+0.135) — so production's Jan-25 behavior is the config-driven **2/9**, not
+a 2/Inf state (every matrix cell is now probe-verified; 2/9 + production
+bpgs + production order is exact, ARI 1.0 × 8).  It does not change the
 deliverable: merged default 2/Inf = paper recipe (D1), and the merged
 pipeline reproduces production either way on identical inputs.
 
@@ -1201,6 +1210,10 @@ overall PASS, exit 0**.
    order).~~ **done** — verified by the snffix2 rerun (SNF partitions and
    all.tab match production; see the O13/O14 verification notes above and
    O15 below).
-10. O15 probe completion (2/Inf + production bpgs, archival), the full
-    `compare_thca.R` reproduction (REPRO_PAPER.md) and the LRA check.
-    **in progress.**
+10. ~~O15 probe completion (2/Inf + production bpgs, archival)~~ **done**
+    (2026-12-06) — the last matrix cell is filled (2/Inf + production
+    bpgs + production order → ARI 0.29–0.71; the 2/Inf fused A differs
+    from the 2/9 A by max element |diff| 0.135; verdict unchanged:
+    production behaved as 2/9); see the O15 probe matrix above.  The
+    remainder of this item — the full `compare_thca.R` reproduction
+    (REPRO_PAPER.md) and the LRA check — remains **in progress**.
