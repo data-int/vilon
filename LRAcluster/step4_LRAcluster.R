@@ -1,7 +1,7 @@
 ##########################
 ## step4: LRAcluster stratification (merged)
 ##
-## Latent Relationship Analysis (LRAcluster) over all data types
+## Low-rank approximation clustering (LRAcluster) over all data types
 ## (rnaseq as poisson view after TMM/voom, every other type as a
 ## gaussian view after scaling), k-means clustering of the latent
 ## coordinates for every k in the configured range, and Firth cox

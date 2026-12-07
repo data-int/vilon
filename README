@@ -41,7 +41,12 @@ This is to ensure that even if the TCGA2STAT tool becomes outdated, you still ha
 
 You will need to install the following libraries in order to be able to run the code
 
-Python3: snakemake, listdir, os
+Python3: snakemake, listdir from os
+
+The python requirements can for instance be met in a dedicated
+conda environment:
+  conda create -c conda-forge -c bioconda -c nodefaults -n yourEnvName \
+    snakemake python=3.12 -y
 
 R: TCGA2STAT,limma,edgeR,foreach,doMC,SNFtool,survival,coxphf,igraph,blockmodels
 

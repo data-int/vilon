@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 # step3: genBPGs (merged)
 #
-# Convert each ranked list written by step2 into a Broadly Predictive
-# Gene (bpg) list with tools/genBPGs.pl, using the GO and KEGG gene-set
-# data files from the code root.
+# Convert each ranked list written by step2 into a bi-partite graph
+# (bpg) of KEGG pathways and GO processes with tools/genBPGs.pl, using
+# the GO and KEGG gene-set data files from the code root.
 #
 # Run FROM the output root (the directory the step1/step2 artifacts
 # are in):

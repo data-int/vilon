@@ -1,9 +1,10 @@
 # ViLoN (merged standalone) — running on new data
 
 Multi-omic patient stratification pipeline: differential expression →
-Broadly Predictive Gene (bpg) pathway networks → per-patient network
-clustering (ViLoN SBM), Similarity Network Fusion (SNF) and Latent
-Relationship Analysis (LRAcluster) → survival validation and figures.
+bi-partite graphs (bpgs) of KEGG pathways and GO processes → per-patient
+network clustering (ViLoN SBM), Similarity Network Fusion (SNF) and
+Low-rank approximation clustering (LRAcluster) → survival validation
+and figures.
 
 This is the **merged web→standalone version**: it works on locally
 downloaded, manually prepared CSVs only — the TCGA2STAT download flow of
