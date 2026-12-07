@@ -1,3 +1,11 @@
+############################################################
+##  THIS IS THE ORIGINAL STANDALONE RUNBOOK (historical).  ##
+##  For the MERGED standalone pipeline — local-CSV input, ##
+##  no TCGA2STAT — see  README.md  in this folder.  The   ##
+##  TCGA2STAT download flow below is superseded by the    ##
+##  merged step1 local-CSV reader.                        ##
+############################################################
+
 #####################
 ### -- Updates -- ###
 #####################
