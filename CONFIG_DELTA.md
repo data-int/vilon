@@ -28,7 +28,7 @@ accident.  Sources:
 | snf | ON, K=20, alpha=0.5, T=10 hard-coded | `online.snf` = snf; K=20/0.5/10 hard-coded | same | snf; K=20/0.5/10 | snf; **K=5**, alpha=0.5, T=10 | snf; **K=5** |
 | lra | ON (separate `LRAcluster` step, always run) | `online.lra` = *(empty → off)* | empty | none | lra (on) | lra |
 | cores | 30 (`cores <- 30/threads`) | fallback 8 (code); **no `online.cores` key in config** | 8 | 64 | 8 | 8 |
-| per-patient explore range (step4 ViLoN) | 2 … Inf (hard-coded) | **2 … 9 (from `online.kmin`/`online.kmax`)** | **2 … Inf** (hard-coded Feb-3 edit, post-run) | Inf (merged code) | **Inf (merged code — see §3 decision D1)** | — (not a config key) |
+| per-patient explore range (step4 ViLoN) | 2 … Inf (hard-coded) | **2 … 9 (from `online.kmin`/`online.kmax`)** | **2 … Inf** (hard-coded Feb-3 edit, post-run) | 2/Inf (default) | **2/Inf (config keys `ppexplore.min`/`ppexplore.max` — D1 resolved 2026-12-07)** | 2/Inf (active lines) |
 
 `clinical` is not a key in any version; the merged code auto-derives it from
 the presence of a clinical CSV (matching the online behavior).
@@ -84,6 +84,17 @@ through the config file; each had to be decided in code.
   SBM.  **Open question (user):** expose a per-run per-patient range
   (e.g. a `ppexplore` key, or reuse `kmin`/`kmax`) so the web deployment
   can declare its own recipe; default stays 2/Inf.
+  *Resolved (2026-12-07, user decision: "if this is different anywhere,
+  make it configurable, discuss possible defaults"):* it IS different
+  across deployments (paper/standalone 2/Inf vs web production 2/9), so
+  it is now a config key pair `ppexplore.min`/`ppexplore.max`
+  (vilon_common.R defaults + shipped config.txt active lines), read and
+  validated in step4 (min >= 2; max >= min or Inf).  **Default 2/Inf** —
+  the paper recipe, and the value every merged run so far used, so the
+  default changes no result; 2/9 (the Jan-2023 production behavior) is
+  reproducible by setting `ppexplore.max 9`.  2/9 is NOT made the
+  default: it is a property of one deployment's config, not of the
+  algorithm, and the paper's results were produced with 2/Inf.
 
 * **D2 — snf.K default: 5 (merged) vs 20 (frozen sources).**
   Merged code parameterized the hard-coded K=20; the shipped default is 5

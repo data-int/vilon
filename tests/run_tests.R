@@ -13,9 +13,14 @@ library(testthat)
 res <- test_dir(file.path(repo_root, "tests", "testthat"),
                 reporter = "summary", stop_on_failure = FALSE)
 df <- as.data.frame(res)
+## an ERRORed test has failed == 0 (no expectation could complete) but
+## error == TRUE; count both, or the gate exits 0 on a crashed test
+nerr <- if ("error" %in% names(df)) sum(df$error) else 0L
+nfail <- sum(df$failed) + nerr
 cat("\n== summary ==",
     "passed:", sum(df$passed),
     "failed:", sum(df$failed),
+    "errors:", nerr,
     "warnings:", sum(df$warning),
     "skipped:", sum(df$skipped), "\n")
-quit(status = if (sum(df$failed) > 0) 1L else 0L)
+quit(status = if (nfail > 0) 1L else 0L)

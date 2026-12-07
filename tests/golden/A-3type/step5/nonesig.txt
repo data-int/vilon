@@ -1,0 +1,2 @@
+No significant model found.
+the stats tables contain no model rows (zero-event or no cox fit)

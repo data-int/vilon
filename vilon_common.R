@@ -64,6 +64,12 @@ vilon_config_defaults <- function() {
   list(
     ## clustering range (clamped to min(kmax, n-1) at run time)
     kmin = "2", kmax = "9",
+    ## per-patient community-detection range (step4 ViLoN BM_gaussian
+    ## explore_min/explore_max) -- independent of kmin/kmax above (the
+    ## final patient-patient stratification range).  Default 2/Inf = the
+    ## paper's recipe; the Jan-2023 web production deployment behaved as
+    ## 2/9 (set ppexplore.max 9 to reproduce it).  See CONFIG_DELTA D1.
+    ppexplore.min = "2", ppexplore.max = "Inf",
     ## significance thresholds
     pmodel = "1",        ## model-level BH-adjusted q
     ppairwise = "0.05",  ## facet (pairwise coefficient) prob

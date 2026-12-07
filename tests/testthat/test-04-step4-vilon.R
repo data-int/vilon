@@ -6,7 +6,7 @@
 # structural invariants (flag in tests/golden/A-3type/step4vilon/STABLE).
 # ---------------------------------------------------------------------------
 
-VILOn_RDA <- "THCA_rnaseq.meth-int.ViLoN.Rda"
+VILOn_RDA <- "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"
 
 test_that("step4 ViLoN [pinned] matches the golden", {
   skip_if(!dir.exists(gdir("step4vilon")),

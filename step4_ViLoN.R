@@ -218,32 +218,55 @@ names(ppClust) <- c(dataTypes)
 
 ## force a specific # of clusterings to make the analysis computable in a
 ## reasonable time; VI can compare groups with different # of clusterings
-## so we just take the best ICL per patient.  This range is an algorithmic
-## constant of the per-patient community detection, NOT the kmin/kmax
-## config (which sets the final patient-patient stratification range
-## below).  The frozen standalone (paper) step4 hardcodes 2/Inf and the
+## so we just take the best ICL per patient.  This range is the per-patient
+## community-detection range, a separate config key pair
+## (ppexplore.min/ppexplore.max) -- NOT kmin/kmax (which sets the final
+## patient-patient stratification range below).  The frozen standalone
+## (paper) step4 hardcodes 2/Inf and the
 ## paper's results were produced with it; the frozen web step4 snapshot
 ## instead carries the post-run dirty state (2/Inf hard-coded, the
 ## config-driven line commented out).  The Jan-25-2023 production run
 ## behaved as 2/9: the 2026-12 probe (2/9 + production bpgs + production
 ## patient order) reproduces ALL 8 production ViLoN partitions at ARI
-## 1.000000 with exact cluster sizes (see MERGE_NOTES O15).
-minC <- 2
-maxC <- Inf
+## 1.000000 with exact cluster sizes (see MERGE_NOTES O15).  The range is
+## a config key pair (ppexplore.min/ppexplore.max; CONFIG_DELTA D1,
+## resolved 2026-12-07): the default 2/Inf is the paper recipe and keeps
+## every existing run bit-identical, while a web deployment can declare
+## its own recipe (2/9 for the Jan-2023 production behavior).
+minC <- suppressWarnings(as.numeric(cfgTable[["ppexplore.min"]]))
+maxC <- suppressWarnings(as.numeric(cfgTable[["ppexplore.max"]]))
+if (length(minC) != 1 || is.na(minC) || minC < 2)
+    stop("config key 'ppexplore.min' must be a number >= 2 (got '",
+         cfgTable[["ppexplore.min"]], "')")
+if (length(maxC) != 1 || is.na(maxC) || maxC < minC)
+    stop("config key 'ppexplore.max' must be a number >= ppexplore.min, ",
+         "or Inf (got '", cfgTable[["ppexplore.max"]], "')")
 
 for (d in 1:length(dataTypes)) {
 
     # select data type
     data <- allData[[d]]
 
-    # initiate a df (once - outside of the parallel loop, as it is not
-    # saved between parallel instances)
+    # initiate the per-iteration accumulator; the body re-initializes it
+    # on every iteration (O18), this only provides the initial value
     ppList <- list()
 
     # set the number of patients that need internal clustering
     iterations <- 1:(length(data))
 
     ppClust[[d]] <- foreach(i=iterations) %dopar% {
+
+        # O18: re-initialize on EVERY iteration. Under a sequential backend
+        # (foreach >= 1.5.x provides registerDoSEQ, whose body evaluates in
+        # the caller's environment) without this reset ppList would
+        # accumulate across tasks and each task would return the CUMULATIVE
+        # list (patients 1..i) instead of this patient's single entry. The
+        # compare loop below then unlists vectors of lengths 40*i vs 40*j
+        # and igraph's compare() aborts ("community membership vectors have
+        # different lengths"). doMC's per-task environment copies masked
+        # this in the original runs; a per-iteration-isolating sequential
+        # backend (like the compare harness's) masks it too.
+        ppList <- list()
 
         ### first patient ###
         file <- data[i]
@@ -300,14 +323,20 @@ for (d in 1:length(ppClust)) {
 
     data <- ppClust[[d]]
 
-    # initiate a df (once - outside of the parallel loop, as it is not
-    # saved between parallel instances)
+    # initiate the per-iteration row buffer; the body re-initializes it on
+    # every iteration (O18), this only provides the initial value
     ppDf <- df
 
     # set the number of patients (-1) for first loop
     iterations <- 1:(length(data)-1)
 
     ppNet[[names(ppClust[d])]] <- foreach(i=iterations, .combine=rbind) %dopar% {
+
+        # O18: re-initialize on EVERY iteration (same sequential-backend
+        # environment leak as above). Without this, ppDf would accumulate
+        # across tasks under a non-isolating backend and the rbind-combined
+        # network would contain each patient pair multiple times.
+        ppDf <- df
 
         ### first patient ###
         p1 <- names(data[i][[1]]) # id of a patient

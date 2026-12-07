@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------------------
 # One-shot: run the [PIN]ned pipeline on the 3-type toy fixture and (re)write
-# tests/golden/A-3type/; additionally document the 2-type failure mode under
-# tests/golden/B-2type/.
+# tests/golden/A-3type/; additionally run the 2-type fixture (B-2type)
+# end-to-end to document that the pre-merge 2-type limitation is gone
+# (behavioral gate: test-08).
 #
 #   Usage:  Rscript tests/capture_golden.R
 #
@@ -14,13 +15,11 @@
 # NOTE: golden files are machine/R-version bound (single-threaded BLAS,
 # pinned seeds).  After an R or key-package upgrade, re-capture.
 # ---------------------------------------------------------------------------
-local({
-  args <- commandArgs(trailingOnly = FALSE)
-  f <- grep("^--file=", args)
-  script_dir <- dirname(normalizePath(sub("^--file=", "", args[[f[1]]])))
-  REPO <- dirname(script_dir)
-  Sys.setenv(VILON_REPO_ROOT = REPO)
-})
+args <- commandArgs(trailingOnly = FALSE)
+f <- grep("^--file=", args)
+script_dir <- dirname(normalizePath(sub("^--file=", "", args[[f[1]]])))
+REPO <- dirname(script_dir)
+Sys.setenv(VILON_REPO_ROOT = REPO)
 source(file.path(REPO, "tests", "lib", "pipeline.R"))
 
 FIX3 <- "thca_toy_8x500.rda"
@@ -66,9 +65,9 @@ stable_of <- function(step_out, rda) {
   same_text(file.path(cd1, step_out), file.path(cd2, step_out)) &&
     same_stats(file.path(cd1, rda),  file.path(cd2, rda))
 }
-stab_v   <- stable_of("step4vilon.out", "THCA_rnaseq.meth-int.ViLoN.Rda")
-stab_s   <- stable_of("step4snf.out",   "THCA_rnaseq.meth-int.SNF.Rda")
-stab_l   <- stable_of("step4lra.out",   "THCA_rnaseq.meth-int.LRAcluster.Rda")
+stab_v   <- stable_of("step4vilon.out", "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda")
+stab_s   <- stable_of("step4snf.out",   "THCA_rnaseq.meth.cnvsnp-int.SNF.Rda")
+stab_l   <- stable_of("step4lra.out",   "THCA_rnaseq.meth.cnvsnp-int.LRAcluster.Rda")
 cat(sprintf("stability (run1 == run2): ViLoN=%s  SNF=%s  LRAcluster=%s\n",
             stab_v, stab_s, stab_l))
 
@@ -85,45 +84,51 @@ cp <- function(from, todir, to = NULL) {
 gA <- file.path(gd, "A-3type")
 
 # step2: all .P.rnk files
-r2 <- list.files(file.path(cd1, "tmp/THCA/intermediate_files/normalized"),
+r2 <- list.files(file.path(cd1, "normalized"),
                  pattern = "\\.P\\.rnk$", full.names = TRUE)
 for (f in r2) cp(f, file.path(gA, "step2"))
 
 # step3: all .bpg files
-r3 <- list.files(file.path(cd1, "tmp/THCA/intermediate_files/bpgs"),
+r3 <- list.files(file.path(cd1, "bpgs"),
                  pattern = "\\.bpg$", full.names = TRUE)
 for (f in r3) cp(f, file.path(gA, "step3"))
 
 # step4 (pinned): stdout + stats rda + STABLE flag
 cp(file.path(cd1, "step4vilon.out"), file.path(gA, "step4vilon"), "stdout.txt")
-cp(file.path(cd1, "THCA_rnaseq.meth-int.ViLoN.Rda"), file.path(gA, "step4vilon"))
+cp(file.path(cd1, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), file.path(gA, "step4vilon"))
 writeLines(ifelse(stab_v, "true", "false"), file.path(gA, "step4vilon", "STABLE"))
 cp(file.path(cd1, "step4snf.out"), file.path(gA, "step4snf"), "stdout.txt")
-cp(file.path(cd1, "THCA_rnaseq.meth-int.SNF.Rda"), file.path(gA, "step4snf"))
+cp(file.path(cd1, "THCA_rnaseq.meth.cnvsnp-int.SNF.Rda"), file.path(gA, "step4snf"))
 writeLines(ifelse(stab_s, "true", "false"), file.path(gA, "step4snf", "STABLE"))
 cp(file.path(cd1, "step4lra.out"), file.path(gA, "step4lra"), "stdout.txt")
-cp(file.path(cd1, "THCA_rnaseq.meth-int.LRAcluster.Rda"), file.path(gA, "step4lra"))
+cp(file.path(cd1, "THCA_rnaseq.meth.cnvsnp-int.LRAcluster.Rda"), file.path(gA, "step4lra"))
 writeLines(ifelse(stab_l, "true", "false"), file.path(gA, "step4lra", "STABLE"))
 
-# step5: summary table
-cp(file.path(cd1, "THCA.all.tab"), file.path(gA, "step5"))
+# step5: summary table (merged contract: results/significant_model_results.csv
+# when a model clears the filter, results/nonesig.txt otherwise; the toy
+# fixture lands on the no-significant-model path)
+if (file.exists(file.path(cd1, "results", "significant_model_results.csv"))) {
+    cp(file.path(cd1, "results", "significant_model_results.csv"),
+       file.path(gA, "step5"))
+} else {
+    cp(file.path(cd1, "results", "nonesig.txt"), file.path(gA, "step5"))
+}
 
-# --- case B: document the 2-type failure mode --------------------------------
-cat("== capture: case B (B-2type) expected-failure documentation ==\n")
+# --- case B: 2-type input (pre-merge limitation, removed by the merge) ----
+# The frozen standalone hard-coded dataTypes <- c("rnaseq","meth","cnvsnp")
+# and can <- "THCA", so an rnaseq+cnvsnp-only input could not run.  Post-
+# merge, can/dataTypes are auto-derived from the input file name and the
+# 2-type pipeline completes; test-08 is the behavioral gate.  Run it fully
+# here to document that it finishes end-to-end.
+cat("== capture: case B (B-2type) post-merge end-to-end ==\n")
 cdB <- vilon_case("B-2type", FIX2, "rnaseq.cnvsnp", "extract", REPO)
-st2 <- run_cmd(cdB,
-               paste0("Rscript ", shq(file.path(REPO, "step2_normData.ViLoN.R")),
-                      " > b2.out"),
-               file.path(cdB, "b2.err"))
-if (st2 == 0) stop("case B: step2 unexpectedly SUCCEEDED -- limitation gone?")
-st4 <- run_cmd(cdB,
-               paste0("Rscript ", shq(file.path(REPO, "step4_ViLoN.R")),
-                      " > b4.out"),
-               file.path(cdB, "b4.err"))
-if (st4 == 0) stop("case B: step4_ViLoN unexpectedly SUCCEEDED -- limitation gone?")
-gB <- file.path(gd, "B-2type")
-cp(file.path(cdB, "b2.err"), gB, "step2.err.golden")
-cp(file.path(cdB, "b4.err"), gB, "step4.err.golden")
+vilon_run_step2(cdB, REPO)
+vilon_run_step3(cdB, REPO)
+vilon_run_step4_vilon(cdB, REPO)
+vilon_run_step4_snf(cdB, REPO)
+vilon_run_step4_lra(cdB, REPO)
+vilon_run_step5(cdB, REPO)
+cat("  case B (2-type) completed end-to-end\n")
 
 # --- summary ------------------------------------------------------------------
 cat("\n== golden captured into tests/golden/ ==\n")

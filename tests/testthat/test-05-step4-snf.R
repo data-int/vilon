@@ -5,7 +5,7 @@
 # invariants).
 # ---------------------------------------------------------------------------
 
-SNF_RDA <- "THCA_rnaseq.meth-int.SNF.Rda"
+SNF_RDA <- "THCA_rnaseq.meth.cnvsnp-int.SNF.Rda"
 
 test_that("step4 SNF [pinned] matches the golden", {
   skip_if(!dir.exists(gdir("step4snf")),

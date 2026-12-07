@@ -1,11 +1,23 @@
 # ---------------------------------------------------------------------------
 # Auto-sourced by testthat for every test file in this directory.
 # ---------------------------------------------------------------------------
+## tests/lib/pipeline.R defines vilon_repo_root(), so it must be sourced
+## BEFORE first use.  The old order (REPO <- vilon_repo_root() first) made
+## the suite unrunnable in any fresh R process; locate pipeline.R with a
+## minimal walk-up (same marker file as vilon_repo_root itself) to break
+## the circular dependency.
+.d <- getwd()
+repeat {
+  if (file.exists(file.path(.d, "tests", "lib", "pipeline.R"))) break
+  .p <- dirname(.d)
+  if (identical(.p, .d)) stop("cannot locate ViLoN repo root; set VILON_REPO_ROOT")
+  .d <- .p
+}
+source(file.path(.d, "tests", "lib", "pipeline.R"))
 REPO <- vilon_repo_root()
-source(file.path(REPO, "tests", "lib", "pipeline.R"))
 
 CASE_A <- "A-3type"  # 3-type toy: the full default pipeline (manuscript setup)
-CASE_B <- "B-2type"  # 2-type toy (rnaseq+cnvsnp): known limitation of current code
+CASE_B <- "B-2type"  # 2-type toy (rnaseq+cnvsnp): pre-merge limitation, supported post-merge (test-08)
 
 FIX3 <- "thca_toy_8x500.rda"
 FIX2 <- "thca_toy_8x500.rnaseq.cnvsnp.rda"
@@ -21,7 +33,9 @@ vilon_ensure_case <- function(case_id, fixture, input_name,
   want <- paste(sort(c(case_id, fixture, input_name, annotation,
                        root, R.version.string)))
   cd <- file.path(root, "tests", "run", case_id)
-  if (!force && file.exists(man) && file.exists(file.path(cd, "tmp", "THCA")) &&
+  ## marker of a fully seeded flat-layout case: the synthesized step1 meta
+  if (!force && file.exists(man) &&
+      file.exists(file.path(cd, "meta.T.comPatients.THCA.rda")) &&
       identical(trimws(readLines(man, n = 1)), want)) return(cd)
   vilon_case(case_id, fixture, input_name, annotation, root)
   writeLines(want, man)

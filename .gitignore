@@ -1,0 +1,3 @@
+# live per-case working dirs (regenerable; vilon_ensure_step caches by
+# input hash) -- not part of the deliverable
+tests/run/

@@ -108,6 +108,11 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
     hasClinical <- "clinicalData" %in% names(Data)
     if (hasClinical) {
         clinical <- Data$clinicalData
+        ## O19: the web-server rda carries clinicalData as a character
+        ## matrix; the standalone CSV path yields a data.frame.  Coerce so
+        ## both input forms work (grab() below needs [[-style access).
+        if (!is.data.frame(clinical))
+            clinical <- as.data.frame(clinical)
         for (c in c("daystolastfollowup", "daystodeath", "vitalstatus"))
             if (!c %in% colnames(clinical))
                 stop("clinical data is missing column '", c, "'")

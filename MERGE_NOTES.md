@@ -1217,3 +1217,132 @@ overall PASS, exit 0**.
     production behaved as 2/9); see the O15 probe matrix above.  The
     remainder of this item — the full `compare_thca.R` reproduction
     (REPRO_PAPER.md) and the LRA check — remains **in progress**.
+
+## O16 (2026-12-07): step2 modern-limma cleanup + D1 config key
+
+* **Dead `toptable` branch removed (step2, both DE functions).**  The
+  `eB=FALSE` variant called `toptable(cf, ..., genelist=cf$genes)` — a
+  helper that exists in no limma release (checked 3.50.1 prod and
+  3.56.2 merged; the limma function is `topTable`, which has a
+  `genelist` arg in 3.50.1 but none in 3.56.2).  No call site ever
+  passed `eB=FALSE` (both callers use the default `eB=TRUE`), so the
+  branch was unreachable — but it would have crashed on any stack had it
+  been reached.  A no-eBayes fit also carries no `B` (posterior), which
+  the rank files require, so the branch could never have produced usable
+  output.  Removed; the `eB` parameter dropped with it.
+* **Vacuous ID guard replaced by a real row-order check.**  The guard
+  `if (!all(tf.temp$ID==rownames(cf))) stop(...)` is vacuous in every
+  limma version: `topTable()` returns a data frame WITHOUT an `ID`
+  column (verified on 3.50.1 and 3.56.2), so `tf.temp$ID` is NULL,
+  `NULL == rownames` is logical(0), and `all(logical(0))` is TRUE — the
+  check never fires.  It was written for the (dead) `toptable` helper,
+  which did carry an ID column.  Alignment actually relies on row order
+  (`sort.by='none'`), so the guard now checks
+  `identical(rownames(tf.temp), rownames(cf))` — a real safety net that
+  passes on both limma versions (verified).  No behavior change on the
+  live path.
+* **D1 resolved: per-patient SBM explore range is now configurable.**
+  `ppexplore.min`/`ppexplore.max` (defaults 2/Inf = paper recipe; the
+  Jan-2023 web production deployment behaved as 2/9 — set
+  `ppexplore.max 9` to reproduce it).  step4 reads + validates the keys
+  (min >= 2; max >= min or Inf).  CONFIG_DELTA.md D1 + table updated;
+  shipped config.txt carries active lines.  The default keeps every
+  existing run bit-identical.
+
+## O18 (2026-12-07): sequential-backend environment leak in the step4
+## patient loops
+
+* **Bug (crash under the test pin; latent in any non-isolating backend).**
+  Both `%dopar%` loops in step4_ViLoN.R accumulate into a variable
+  initialized ONCE outside the loop body (`ppList <- list()` before the
+  per-patient loop; `ppDf <- df` before the compare loop) and rely on
+  each task evaluating the body in a FRESH copy of the caller
+  environment — which is what `doMC` does (forked worker, env copy per
+  task).  The O17 test pin swaps `registerDoMC(ncores)` for
+  `registerDoSEQ()`; the SEQ backend shipped with foreach >= 1.5.x
+  evaluates EVERY iteration in the caller's environment (the
+  `foreachDoparLocal` option creates only ONE child env shared by all
+  iterations — no help).  Under the pin, `ppList[[p1]] <- comm`
+  therefore accumulates across tasks: task i returns the CUMULATIVE list
+  of patients 1..i, `ppClust[[d]]` holds those cumulative lists, and the
+  compare loop's `unlist(data[i][[1]])` yields vectors of length 40*i vs
+  40*j.  `igraph::compare()` (C-level
+  `R_igraph_compare_communities`) then aborts on the first pair:
+  `community membership vectors have different lengths, Invalid value`
+  (`community_misc.c:529`).  The compare loop carries the same latent
+  flaw (`ppDf` would accumulate across tasks under a leaking backend and
+  every patient pair would appear multiple times in the rbind result); it
+  surfaced only as a crash through the first loop, because the length
+  mismatch aborted the run first.
+* **Why it was masked everywhere else.**  doMC (the original
+  web/production backend) copies the environment per task; the compare
+  harness's custom sequential backend creates a fresh child env per
+  iteration; and no merged run had ever used the real `registerDoSEQ`
+  before the O17 pin.  The 2-type 8-patient case (test-08) was the first
+  to run step4 under the pinned backend.
+* **Fix (no science change).**  Re-initialize the accumulators as the
+  FIRST statement of each loop body (`ppList <- list()` / `ppDf <- df`,
+  O18-marked in step4_ViLoN.R).  Under an isolating backend this is a
+  no-op (the task copy starts with the same value); under a leaking
+  backend it restores the intended per-task result: each per-patient task
+  returns a single-entry list `list(<patient id> = community vector)` and
+  each compare task returns exactly its own patient's pair rows.  The
+  patient-patient network regains its intended structure — exactly
+  n(n-1)/2 unique pairs per type (verified on the 8-patient fixture: 28
+  pairs per type, no duplicates, `compare()` clean).
+* **Verified.**  test-08 step4 now runs to completion under the pinned
+  backend (integrated rda written); the full testthat suite is green
+  (362 passed / 0 failed / 0 errors, 10 golden skips until
+  capture_golden.R); the compare harness stays green (the in-body reset
+  is a no-op under its per-iteration-isolating backend, so merged output
+  is bit-identical to the pre-fix runs).
+
+## O19 (2026-12-07): gate-completion sweep — first full runs of the
+## remaining steps and of capture_golden.R
+
+With O18 fixed, step4_ViLoN passed under the pinned sequential backend and
+the suite went green — but the remaining steps (step4_SNF,
+step4_LRAcluster, step5) had never actually run in this environment
+(test-04..07 skip until goldens exist, and `capture_golden.R` had never
+been executed).  Running them end-to-end for the first time surfaced
+four latent defects:
+
+* **step4_SNF + step4_LRAcluster crashed on web-form clinical input
+  (merge-introduced incompatibility).**  Both build the survival table
+  through a `grab()` helper
+  (`if (col %in% colnames(clinical)) clinical[[col]] else rep(NA, ...)`).
+  `matrix[["name"]]` raises "subscript out of bounds" in R, so with the
+  web-server rda input — whose `clinicalData` is a 22-column character
+  MATRIX (the form the Jan-2023 production run received; the toy fixture
+  reproduces it) — `grab()` died on the first present column.  The frozen
+  online scripts used only `clinical[,"col"]` access (matrix-safe); the
+  merge took the standalone scripts' `grab()` blocks, which had only ever
+  seen the standalone's CSV-derived data.frame.  Fix: coerce right after
+  loading (`if (!is.data.frame(clinical)) clinical <- as.data.frame(clinical)`),
+  so both input forms work; the data.frame path is bit-identical
+  (coercion preserves values, colnames, rownames).  Verified on the
+  fixture (matrix-form) input: both scripts pass the clinical block and
+  build the survival table.
+* **`patch_script()` could not find step4_LRAcluster.R.**  The LRA script
+  lives in the `LRAcluster/` subdirectory; `patch_script()` only looked
+  at the repo root.  The LRA runner had never been exercised (test-06
+  skips on missing goldens; `capture_golden.R` was broken, below).  Fix:
+  fall back to `LRAcluster/<name>` when the root path is absent.
+* **`capture_golden.R` REPO scoping.**  `REPO <-` was assigned inside a
+  `local({...})` block, invisible to the rest of the script ("object
+  'REPO' not found" at first use).  Dropped the `local()` wrapper (same
+  shape as `run_tests.R`).
+* **`vilon_run_step5` invoked xvfb-run AFTER Rscript.**  The runner built
+  `Rscript xvfb-run -a <script>`; Rscript took `xvfb-run` as the script
+  file to execute and died with `cannot open file 'xvfb-run'`
+  (status 2, empty stderr — only visible in `step5.out`).  xvfb-run is a
+  process wrapper: it must PRECEDE Rscript.  Fix in
+  `tests/lib/pipeline.R`: `xvfb-run -a Rscript <script>`.
+* **step5 golden contract was stale (pre-merge).**  The capture and
+  test-07 expected the frozen standalone's `THCA.all.tab`, but the merged
+  step5 writes `results/significant_model_results.csv` (model clears the
+  filter) or `results/nonesig.txt` (no-op marker; the toy fixture lands
+  here).  Capture now copies whichever exists (and the 2-type case-B
+  section was rewritten: the pre-merge "2-type fails" expectation is gone
+  post-merge — test-08 is the behavioral gate; case B now runs fully
+  end-to-end).  test-07 matches the same artifact pair.

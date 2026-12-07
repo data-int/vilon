@@ -1,0 +1,4 @@
+Loading meta.T.comPatients.THCA.rda 
+Loading rnaseq.meth.cnvsnp.T.comPatients.THCA.rda 
+Patients in the data matrices: 8  (clinical rows kept: 8) 
+Step 4 - SNF stratification - done ( 0 model row(s) in  THCA_rnaseq.meth.cnvsnp-int.SNF .Rda)

@@ -5,7 +5,7 @@
 # are [PIN]ned with a fixed seed set before LRAcluster().
 # ---------------------------------------------------------------------------
 
-LRA_RDA <- "THCA_rnaseq.meth-int.LRAcluster.Rda"
+LRA_RDA <- "THCA_rnaseq.meth.cnvsnp-int.LRAcluster.Rda"
 
 test_that("step4 LRAcluster [pinned] matches the golden", {
   skip_if(!dir.exists(gdir("step4lra")),

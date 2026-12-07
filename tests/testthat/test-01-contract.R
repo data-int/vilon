@@ -73,9 +73,12 @@ test_that("annotation extracts are consistent with the fixture", {
 test_that("fixture manifest records the parameters used", {
   man <- readLines(file.path(REPO, "tests", "fixtures", "manifest.txt"),
                    warn = FALSE)
-  m <- setNames(sub("=", "", man), sub("=.*", "", man))
-  expect_equal(m[["n_pat"]], "8")
-  expect_equal(m[["n_gen"]], "500")
+  ## value = the part AFTER the first '=' (the old sub("=", "", man)
+  ## stripped the '=' but KEPT both sides concatenated: "n_pat=24" ->
+  ## "n_pat24")
+  m <- setNames(sub("^[^=]*=", "", man), sub("=.*", "", man))
+  expect_equal(m[["n_pat"]], "24")
+  expect_equal(m[["n_rna"]], "500")
   expect_equal(m[["k_go"]], "300")
   expect_equal(m[["k_kegg"]], "40")
 })

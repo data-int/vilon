@@ -62,7 +62,7 @@ cat("Using", ncores, "cores\n")
 ## -- load functioons -- ##
 
 ## DE analysis, RNA-Seq
-voomAvsB<-function(counts,adj.method='BY',eB=TRUE,proportion=0.01) {
+voomAvsB<-function(counts,adj.method='BY',proportion=0.01) {
     
     m <- counts
     m[is.na(m)] <- 0
@@ -87,12 +87,17 @@ voomAvsB<-function(counts,adj.method='BY',eB=TRUE,proportion=0.01) {
     }
     cf<-contrasts.fit(f,cm);
     
-    if(eB) {    
-        fe <- eBayes(cf, proportion); # prior belief: what proportion of genes differential; default is 0.01
-        tf.temp <- topTable(fe,number=Inf,adjust.method=adj.method,sort.by='none')
-    } else {
-        tf.temp <- toptable(cf,number=Inf,adjust.method=adj.method,sort.by='none', genelist=cf$genes)
-    }
+    fe <- eBayes(cf, proportion); # prior belief: what proportion of genes differential; default is 0.01
+    tf.temp <- topTable(fe,number=Inf,adjust.method=adj.method,sort.by='none')
+    ## O16: the old eB=FALSE branch called toptable(cf, ..., genelist=) --
+    ## a helper that exists in NO limma release (checked 3.50.1 prod and
+    ## 3.56.2 merged) and is unreachable from any call site (all callers
+    ## use the default eB=TRUE).  A no-eBayes fit also carries no B
+    ## (posterior), which the rank files require, so the branch could
+    ## never have produced usable output.  Removed; the guard below now
+    ## checks row ORDER, which is what the alignment actually relies on
+    ## (topTable has no ID column in any limma version -- the old
+    ## tf.temp$ID check was vacuous everywhere).
 
     len <- dim(m2)[1]
     tf <- data.frame(ID=rownames(m2),
@@ -111,12 +116,12 @@ voomAvsB<-function(counts,adj.method='BY',eB=TRUE,proportion=0.01) {
     tf$B=        tf.temp$B;
     tf$P=        exp(tf.temp$B)/(1+exp(tf.temp$B)) # P is the posterior probability
     
-    if (!all(tf.temp$ID==rownames(cf))) stop('Internal error.\n');
+    if (!identical(rownames(tf.temp), rownames(cf))) stop('Internal error: topTable row order changed.\n');
     return(tf);
 }
 
 ### DE analysis, other data types
-limmaAvsB<-function(log2_counts,adj.method='BY',eB=TRUE,proportion=0.01) {
+limmaAvsB<-function(log2_counts,adj.method='BY',proportion=0.01) {
   
   m <- log2_counts
   m[is.na(m)] <- 0
@@ -145,17 +150,11 @@ limmaAvsB<-function(log2_counts,adj.method='BY',eB=TRUE,proportion=0.01) {
   }
   cf<-contrasts.fit(f,cm);
   
-  if(eB)
-    {    
-      
-      fe<-eBayes(cf,
-                 proportion  # prior belief: what proportion of genes differential; default is 0.01
-                 );
-      tf.temp<-topTable(fe,number=Inf,adjust.method=adj.method,sort.by='none')
-      
-    }else{
-      tf.temp<-toptable(cf,number=Inf,adjust.method=adj.method,sort.by='none', genelist=cf$genes)
-    }
+  fe<-eBayes(cf,
+             proportion  # prior belief: what proportion of genes differential; default is 0.01
+             );
+  tf.temp<-topTable(fe,number=Inf,adjust.method=adj.method,sort.by='none')
+  ## O16: see the note in voomAvsB above (dead toptable branch removed).
   
   len <- dim(m2)[1]
   tf <- data.frame(ID=rownames(m2),
@@ -174,7 +173,7 @@ limmaAvsB<-function(log2_counts,adj.method='BY',eB=TRUE,proportion=0.01) {
   tf$B=        tf.temp$B;
   tf$P=        exp(tf.temp$B)/(1+exp(tf.temp$B)) # P is the posterior probability
   
-  if (!all(tf.temp$ID==rownames(cf))) stop('Internal error.\n');
+  if (!identical(rownames(tf.temp), rownames(cf))) stop('Internal error: topTable row order changed.\n');
   return(tf);
 }
 
