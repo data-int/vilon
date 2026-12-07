@@ -1305,7 +1305,7 @@ the suite went green — but the remaining steps (step4_SNF,
 step4_LRAcluster, step5) had never actually run in this environment
 (test-04..07 skip until goldens exist, and `capture_golden.R` had never
 been executed).  Running them end-to-end for the first time surfaced
-four latent defects:
+five latent defects:
 
 * **step4_SNF + step4_LRAcluster crashed on web-form clinical input
   (merge-introduced incompatibility).**  Both build the survival table
