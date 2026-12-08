@@ -1359,3 +1359,66 @@ any cohort with n < 21; the merged default K=5 had masked it.  Fix:
 clamp the per-type call to the same `min(K, nPatients - 1)` as the
 fusion call.  No effect at paper/prod scale (n=496 >> 20); the compare
 harness is untouched (explicit K=5 fixture config, n=496).
+
+## O21 (2026-12-07): analysis/ — paper-style supplementary analyses
+## (S10/S15/S14 routes) added to the repo (user request)
+
+The route to the paper's Table S10 / Fig. S15 (THCA) / Fig. S14 (NB)
+outputs lived only in the companion vilon_paper_repro project, with
+disease-specific scripts and hard-coded production paths.  On request,
+the routes were ported into the merged repo as a self-contained,
+cancer-agnostic `analysis/` folder, connected to the standard run dir:
+
+* `analysis/make_pw_weights.R` — generalized pw-weights producer (the
+  two per-cancer scripts collapsed into one: groups come from any
+  step4 stratification CSV via `--groups name=cluster-id`; data types /
+  blocks from the meta rda; `--recipe raw|plogis` for the THCA/NB
+  producer difference).  Generalized the 186 hard-code to the run's
+  actual KEGG extract (40 on the toy) with the same .tsv/.ids label
+  orders (step3's resolution rule: run-dir data/ first, code root
+  fallback; line-based loader — read.table's default record-merging
+  must NOT be used on the variable-length .tsv gene-set tables).
+  The paper producer's igraph `evcent` (ARPACK, random start vector)
+  jitters at the last ulp between runs, which would break the merged
+  repo's byte-identical re-run standard: the centrality is now the
+  Perron eigenvector of the symmetric KEGG×KEGG marginal via base R
+  `eigen(symmetric = TRUE)` (LAPACK dsyevr, deterministic; same
+  max-abs-1 normalization).  Verified against evcent 2026-12-08:
+  values agree to <= 3.2e-15 (24 toy bpgs) / <= 1.1e-14 (all 343 × 2
+  production THCA bpgs), rank orders identical in both sets, and the
+  label-shuffle file layout matches the paper-era evcent output to
+  <= 4.3e-15.  Reducibility subtleties (bpg-derived M often has
+  isolated KEGG nodes / disconnected components): the naive sign guard
+  `max(v) < 0` is broken there (the exact zeros give `max(v) == 0`
+  when dsyevr returns the negated Perron vector) -- sign fixed on the
+  largest |component| instead; the raw solver's ~1e-45 leakage into
+  the exact zero components would split the downstream zero tie in
+  `rank()` -- exact zeros outside the dominant component are restored;
+  a degenerate top eigenvalue (tied component spectral radii) is a
+  hard error.  igraph dependency dropped from all three analysis
+  scripts.
+* `analysis/rank_change.R` — generalized S15/S14 rank-change consumer
+  (ref/comp group files, `--thr`/`--focus`/`--top` params, paper
+  orientation, `--noplots` for headless, `--expect-hl` for verification
+  runs; the disease-specific highlight assertions became reports).
+* `analysis/pathway_rank_change.R` — the S10 drill-down route, ported
+  unchanged in behavior (it was already run-dir generic); two fixes:
+  `--pathway` was silently REQUIRED despite the documented optionality
+  (get_opt's NULL default = required; now an NA sentinel), and
+  `--clusters` now resolves against the run dir like its sibling.
+* `analysis/README.md` — the full contract; top-level README points
+  at it (runbook section + related docs).
+* Gate: tests/testthat/test-09-analysis.R exercises all three scripts
+  on case A (8 patients × 3 types, ViLoN k=2 groups 1 vs 2, plus the
+  SNF-format cluster CSV, a figure-path run and a --noplots consumer
+  run), asserting the structural invariants (186→nKegg rows, twin
+  blocks, ascending avgRank, rank = row index, delta identities,
+  determinism), the Perron invariants on the weight columns
+  (non-negative, per-column max == 1 -- a false-green guard: the first
+  suite run passed with all-zero garbage columns), and the
+  degenerate-bpg hard error (synthetic two-block bpg → the
+  eigenvalue-gap guard fires).
+
+Verification of the paper targets themselves (stored 2022 files,
+published figures) remains in vilon_paper_repro — it needs the
+production bpg trees on /bi/ala; analysis/ is the new-data route.

@@ -143,6 +143,33 @@ step4's model selection.
 * step5: `results/significant_model_results.csv` **or**
   `results/nonesig.txt` (see below), `results/km_*.png`,
   `results/comparison.png`.
+## Paper-style supplementary analyses (analysis/)
+
+The paper's supplementary pathway analyses — the Fig. S15 / Fig. S14
+pathway-rank-change tables and figures and the Table S10 gene
+drill-down — are reproduced on any run by the three scripts in
+`analysis/` (see `analysis/README.md` for the full contract):
+
+```sh
+# 1. per-patient pathway weights per group (S15/S14 style)
+Rscript $VILON_ROOT/analysis/make_pw_weights.R --run . \
+    --clusters results/integrated_stratification_ViLoN.2.clusters.csv \
+    --groups "grRef=1,gr2=2"
+# 2. top-25 rank-change table + figure between the two groups
+Rscript $VILON_ROOT/analysis/rank_change.R \
+    --ref analysis/THCA.grRef.pw-weights.recomputed.tsv \
+    --comp analysis/THCA.gr2.pw-weights.recomputed.tsv --tag myrun
+# 3. S10-style drill-down (bipartite rank change + per-gene t-tests)
+Rscript $VILON_ROOT/analysis/pathway_rank_change.R --run . \
+    --clusters results/integrated_stratification_ViLoN.2.clusters.csv \
+    --gref 1 --gcomp 2 --pathway NOTCH_SIGNALING_PATHWAY
+```
+
+The routes were root-caused and verified against the paper in the
+companion `vilon_paper_repro` project (S10 to machine precision;
+S15/S14 dot-by-dot); `analysis/` is the self-contained merged-layout
+generalization for new data.
+
 ## What is NOT an error (expected messages and outcomes)
 
 1. **coxphf convergence failure.** If a k-partition yields a model that
@@ -202,10 +229,12 @@ pins are for the harness, not for new-data runs.
 ## Related documents
 
 * `MERGE_NOTES.md` — what the merge changed vs the frozen versions,
-  with evidence (O1–O20).
+  with evidence (O1–O21).
 * `CONFIG_DELTA.md` — config contract + the paper-recipe deltas (D1).
 * `CONFIG_REFERENCE.md` — every config key: defaults, validation,
   consuming step, consequences; per-version default comparison.
+* `analysis/README.md` — the paper-style supplementary analyses
+  (S10/S15/S14 routes) and their contract.
 * `./README` — the **original standalone** runbook (historical; its
   TCGA2STAT flow is replaced by step1's local-CSV reader).
 * Companion analysis docs (paper reproduction):
