@@ -25,6 +25,13 @@
 ##   optional: without it the stratification still runs (cluster CSVs),
 ##   but no KM rdas / stats table are written.
 ##
+##   clustfor selects the patients entering the de-novo network:
+##   clinical (default) = the pre-filtered clinical subset (the frozen
+##   behavior; bit-identical on cohorts with complete clinical data),
+##   full = every data patient (de-novo clustering of the whole cohort;
+##   the survival analysis is then restricted to the clustered patients
+##   with usable survival data, and an explicit NOTE is printed).
+##
 ##   The code root is located via VILON_ROOT or the CWD, see
 ##   vilon_common.R.
 ##########################
@@ -139,7 +146,14 @@ dir.create(results, recursive = TRUE, showWarnings = FALSE)
 
 methodOf <- function(type)
     ifelse(dataTypesVoom[[type]] == 1, "limmaTMMVoom", "scaleLimma")
-pats <- samClinical
+## clustfor (frozen in the meta by step1): which patients enter the
+## de-novo network.  clinical = the pre-filtered clinical subset (the
+## frozen behavior, bit-identical on complete-clinical cohorts); full =
+## every data patient.
+clustfor <- vilon_check_choice("clustfor", cfgTable$clustfor,
+                               c("clinical", "full"))
+pats <- if (clustfor == "full")
+    colnames(Data[[paste0(dataTypes[1], "T")]]) else samClinical
 allData <- list()
 for (d in seq_along(dataTypes)) {
     type <- dataTypes[d]
@@ -157,6 +171,16 @@ names(allData) <- dataTypes
 nPatients <- length(pats) ## O8: fullSize is this common-patient count
 cat("Patients with bpgs in all", length(dataTypes), "data types:",
     nPatients, "\n")
+
+## fit set: the clustered patients carrying usable survival data.  In
+## clinical mode this is the whole network (the frozen behavior); in
+## full mode it is the intersection with the pre-filtered clinical rows.
+fitPats <- if (clustfor == "full" && hasClinical)
+    intersect(pats, rownames(clinical)) else pats
+if (hasClinical && length(fitPats) < nPatients)
+    cat("NOTE: survival analysis restricted to", length(fitPats), "of",
+        nPatients, "clustered patient(s) (", nPatients - length(fitPats),
+        "have no usable survival data)\n")
 
 ## -- nodeNames: the pathway labels --
 ## bpg = GO terms x KEGG pathways, so the adjacency built from it is
@@ -466,9 +490,18 @@ for (cn in cns) {
         comm = spectralClustering(dat, C); # the final subtypes information
     }
 
-    if (hasClinical) {
+    if (hasClinical && length(fitPats) > 0) {
         ## nodes are now the patients (previously pathways)
-        clinTemplate <- clinical[nodeNames,]
+        if (clustfor == "full") {
+            ## de-novo network: the fit set keeps the clustered patients
+            ## with a usable survival row.  The order follows nodeNames
+            ## so the assignment aligns positionally with comm.
+            inClin <- nodeNames %in% rownames(clinical)
+            clinTemplate <- clinical[nodeNames[inClin], ]
+            comm <- comm[inClin]
+        } else {
+            clinTemplate <- clinical[nodeNames,]
+        }
 
         ## save results into a patient-patient network
         clinTemplate$group <- comm
@@ -507,7 +540,7 @@ for (cn in cns) {
     write.table(clustering, file=paste0(results, "/integrated_stratification_ViLoN.", cn, ".clusters.csv"), sep=",", dec=".", quote=T)
 }
 
-if (hasClinical) {
+if (hasClinical && length(fitPats) > 0) {
     options(opt.prev);  ## revert to as before
 
     pvalThr <- as.numeric(cfgTable$pmodel)
@@ -596,6 +629,9 @@ if (hasClinical) {
     save(stats, file=paste0(rdaNam, ".Rda"))
     cat("Step 4 - ViLoN stratification - done (", nrow(stats),
         "model row(s) in ", rdaNam, ".Rda)\n")
+} else if (hasClinical) {
+    cat("Step 4 - ViLoN stratification - done (no clustered patient has ",
+        "usable survival data: cluster CSVs only, no stats table)\n")
 } else {
     cat("Step 4 - ViLoN stratification - done (no clinical data:",
         "cluster CSVs only, no stats table)\n")

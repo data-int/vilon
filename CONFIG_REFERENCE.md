@@ -92,6 +92,7 @@ n_types; Level 2 with (kmax−kmin+1) per method.
 | `litbench` | none | `none`, or a table name in the code root's `literature/` (step5 hard-errors if missing) | step5 only | optional literature-benchmark rows/points |
 | `snf` | snf | `snf`\|`none` (validated in step1) | step4_SNF | **permits** the method; `none` makes step4_SNF a no-op (the script is still invoked per the runbook — see §3) |
 | `lra` | lra | `lra`\|`none` (validated in step1) | LRAcluster step4 | **permits** the method; `none` makes that step4 a no-op (as above) |
+| `clustfor` | clinical | `clinical`\|`full` (validated in step1) | step4_ViLoN, LRAcluster step4 | which patients enter the de-novo network/clustering: `clinical` = only patients with usable survival data (the frozen behavior — the paper/production cohorts had complete clinical data, so the modes coincide there and this default is bit-identical to the frozen recipe), `full` = every data patient (de-novo clustering of the whole cohort; the survival analysis is then restricted to the clustered patients with usable survival data, with an explicit NOTE).  The SNF network already covers all data patients (O13), so this key does not change the SNF network; the SNF survival fits are restricted to the patients with usable survival data in either mode (a hard stop on missing rows was replaced by this restriction) |
 | `cores` | 8 | positive number (validated in step1); **not** auto-detected | step2, step4_ViLoN | doMC threads for step2 normalization and the step4_ViLoN per-patient loop (frozen main hard-coded 30 on the authors' 36-core machine — set to your machine) |
 | `snf.K` | 20 | number; no validation — clamped to min(K, n−1) at run time | step4_SNF | kNN neighbourhood size per data type (paper/production value 20) |
 | `snf.alpha` | 0.5 | number; no validation (pass-through) | step4_SNF | width multiplier σ (SNFtool `affinityMatrix`'s `sigma`) of the local Gaussian kernel turning distances into similarity weights; 0.5 = frozen/paper value |
@@ -140,6 +141,17 @@ parsed even when `snf=none`, but are then inert.
   time and vitalstatus and time > 0, and its cox fit set additionally
   requires the vestigial `time > 1` (D3 — a no-op on THCA); the SNF
   network requires non-NA time only.
+* **Partial clinical data (some patients lack a survival row).**  Control
+  the de-novo patient set with `clustfor` (see the key table): `full`
+  clusters *every* data patient and then runs the survival analysis on the
+  subset of clustered patients that carry usable survival data (an explicit
+  NOTE is printed and the fit set is that subset); `clinical` (default)
+  clusters only the patients with usable survival data, as before.  All
+  three methods write the cluster CSVs for their full de-novo patient set,
+  so `full` gives you group assignments for patients without survival
+  data.  A clinical file in which *no* patient has a usable row is still a
+  hard error (the frozen `align_clinical` data-integrity stop) — partial
+  data (at least one usable row) is the supported case.
 * **step5 needs a display**: headless machines run it as
   `xvfb-run -a Rscript step5_genFigs.R`.
 

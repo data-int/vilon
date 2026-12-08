@@ -25,6 +25,11 @@
 ##   Clinical data is optional: without it the stratification still runs
 ##   (cluster CSVs), but no KM rdas / stats table are written.
 ##
+##   The SNF network covers ALL data patients (O13 production semantics,
+##   independent of clustfor); the survival analysis is restricted to
+##   the network patients with usable survival data (an explicit NOTE is
+##   printed when the fit set is a proper subset).
+##
 ##   The code root is located via VILON_ROOT or the CWD, see
 ##   vilon_common.R.
 ##########################
@@ -159,8 +164,18 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
         clinical <- align_clinical(clinical, samAll)
         complete <- rownames(clinical)
         clinTemplate <- clinical[complete, ]
+        ## fit set: the network patients with a usable survival row.
+        ## The de-novo network covers all data patients (O13 production
+        ## semantics); the survival analysis is restricted to this
+        ## subset (the frozen behavior on complete-clinical cohorts).
+        fitPats <- intersect(samAll, rownames(clinTemplate))
+        if (length(fitPats) < nPatients)
+            cat("NOTE: SNF survival analysis restricted to",
+                length(fitPats), "of", nPatients, "network patient(s) ",
+                "with usable survival data\n")
     } else {
         complete <- samAll
+        fitPats <- character(0)
     }
     if (nPatients < 2)
         stop("SNF needs at least 2 patients (found ", nPatients, ")")
@@ -216,14 +231,15 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
         rownames(comm.SNF) <- comm.SNF$sample
         write.table(comm.SNF, file=paste0(results, "/integrated_stratification_SNF.", cn, ".clusters.csv"), row.names=F, sep=",", dec=".", quote=F)
 
-        if (hasClinical) {
-            ## make sure both objects have the same patient order
-            dat <- clinTemplate[rownames(comm.SNF), ]
-            if (anyNA(dat$time))
-                stop("SNF: ", sum(is.na(dat$time)), " network patient(s) ",
-                     "have no clinical row")
-            dat <- cbind(dat, comm.SNF$int)
-            colnames(dat)[length(colnames(dat))] <- "int"
+        if (hasClinical && length(fitPats) > 0) {
+            ## make sure both objects have the same patient order; the
+            ## fit set is the network patients with a usable survival
+            ## row.  Patients without one stay in the network and in the
+            ## cluster CSVs and are excluded from the survival fits
+            ## (replaces the old hard stop on missing clinical rows).
+            dat <- clinTemplate[fitPats, ]
+            ## comm.SNF$int is a nameless vector: index via the row names
+            dat$int <- comm.SNF$int[match(fitPats, rownames(comm.SNF))]
             ## refactor to the factor with most patients
             dat$intF <- as.factor(dat$int);
             maxSam <- which(table(dat$int) == max(table(dat$int)))
@@ -245,7 +261,7 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
         }
     }
 
-    if (hasClinical) {
+    if (hasClinical && length(fitPats) > 0) {
         options(opt.prev);  ## revert to as before
 
         ## O13: the production BIC penalty uses the number of events in
@@ -335,6 +351,9 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
         save(stats, file=paste0(rdaNam, ".Rda"))
         cat("Step 4 - SNF stratification - done (", nrow(stats),
             "model row(s) in ", rdaNam, ".Rda)\n")
+    } else if (hasClinical) {
+        cat("Step 4 - SNF stratification - done (no network patient has ",
+            "usable survival data: cluster CSVs only, no stats table)\n")
     } else {
         cat("Step 4 - SNF stratification - done (no clinical data:",
             "cluster CSVs only, no stats table)\n")

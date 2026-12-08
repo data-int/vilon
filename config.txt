@@ -60,6 +60,19 @@ litbench	none
 snf	snf
 lra	lra
 
+## -- which patients enter the de-novo network/clustering:
+##    clinical | full
+## clinical (default) = only patients with usable survival data (the
+## frozen behavior; the paper/production cohorts had complete clinical
+## data, so this is bit-identical to the frozen recipe).
+## full = every data patient (de-novo clustering of the whole cohort,
+## e.g. when survival data exist only for a subset of patients); the
+## survival analysis is then restricted to the clustered patients with
+## usable survival data (an explicit NOTE is printed).  The SNF network
+## already covers all data patients (O13); this key affects the ViLoN
+## and LRAcluster networks.
+clustfor	clinical
+
 ## -- worker threads for the parallel steps
 cores	8
 

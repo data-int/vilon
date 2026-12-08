@@ -55,6 +55,7 @@ vilon_check_choice("coxfor", cfgTable$coxfor, c("all", "best", "none"))
 vilon_check_choice("kmfor",  cfgTable$kmfor,  c("all", "best", "none"))
 vilon_check_choice("snf",    cfgTable$snf,    c("snf", "none"))
 vilon_check_choice("lra",    cfgTable$lra,    c("lra", "none"))
+vilon_check_choice("clustfor", cfgTable$clustfor, c("clinical", "full"))
 
 ## -- collect the input CSVs; auto-derive can and the data types --
 files  <- dir(inroot, ignore.case = TRUE, pattern = "*.csv")

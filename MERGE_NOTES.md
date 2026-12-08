@@ -1422,3 +1422,110 @@ cancer-agnostic `analysis/` folder, connected to the standard run dir:
 Verification of the paper targets themselves (stored 2022 files,
 published figures) remains in vilon_paper_repro — it needs the
 production bpg trees on /bi/ala; analysis/ is the new-data route.
+
+## O22 (2026-12-08): clustfor — de-novo clustering with partial
+## clinical data (user request: survival data exist only for some
+## patients)
+
+The user's new research cohort carries survival data for only a subset
+of the patients.  With the merged code as committed, the three step4
+methods behaved three different (all wrong-for-this-use) ways on such
+data:
+
+* step4_ViLoN: `pats <- samClinical` — the patient-patient network and
+  the clustering were built on the pre-filtered clinical rows only;
+  patients without a survival row were silently excluded from the
+  clustering.
+* step4_SNF: the network correctly covered all data patients (O13),
+  but the per-k survival block did `clinTemplate[rownames(comm.SNF), ]`
+  and hard-stopped ("SNF: N network patient(s) have no clinical row")
+  whenever a network patient lacked a clinical row — unconditionally,
+  even with coxfor=none.
+* LRAcluster: `complete <- intersect(rownames(clinical), samAll)` —
+  silently clinical-subset-only, like ViLoN.
+
+Design (user-approved): a new config key `clustfor` with values
+`clinical` (default) | `full`, read+validated in step1 and frozen into
+the meta like every other key:
+
+* `clinical` = the frozen behavior (ViLoN/LRAcluster network = the
+  pre-filtered clinical subset; SNF network = all data patients,
+  survival fits on the clinical rows).
+* `full` = the de-novo network covers EVERY data patient (with bpgs in
+  every type for ViLoN); the survival analysis — cox stats, the
+  `<meth>.clusters.<k>.Rda` KM inputs, the stats tables — is restricted
+  to the clustered patients with usable survival data (the method's
+  pre-filter, plus ViLoN's frozen `time > 1` fit filter), with an
+  explicit NOTE and counts.  The cluster CSVs carry group assignments
+  for all clustered patients.  An empty fit set degrades to the
+  no-clinical path (cluster CSVs only).
+
+Why the default must stay `clinical` (verified, not assumed): the
+frozen THCA repro log (vilon_paper_repro/THCA/logs/step4a.log) prints
+"Patients with bpgs in all 3 data types: 496" — the paper recipe's
+ViLoN network ran on 496, i.e. TCGA-FY-A3NN (time = 0) was pre-filtered
+out of the clinical object and with it out of the network.  An
+unconditional "cluster all 497" default would re-admit that patient and
+shift every THCA ViLoN/LRA partition, breaking the machine-precision
+paper repro.  The A-3type suite fixture (8/8 complete clinical rows,
+all passing the pre-filter) is indistinguishable between the modes, so
+the suite baseline is stable for both.
+
+Implementation (the frozen code path is guarded, not rewritten):
+
+* `vilon_common.R`: `clustfor = "clinical"` default.
+* step1: `vilon_check_choice("clustfor", ..., c("clinical", "full"))`.
+* step4_ViLoN: `pats <- samClinical` becomes mode-conditional (full:
+  all data-matrix columns; the existing bpg-presence filter applies in
+  both modes); a `fitPats` (fit-set) variable is computed once
+  (clinical: pats — the frozen expression `clinical[nodeNames,]` is
+  kept verbatim in the per-k block; full: the nodeNames-order
+  intersection with the clinical rows, `comm` subset to the same
+  rows); the per-k and stats-table blocks are gated on
+  `hasClinical && length(fitPats) > 0`; a new else-if message for the
+  empty-fit-set case (the frozen "no clinical data" message is
+  untouched).
+* step4_SNF: the hard stop is replaced by the same fit-set restriction
+  (`fitPats <- intersect(samAll, rownames(clinTemplate))`; the
+  nameless `comm.SNF$int` is indexed via `match`, since char-indexing a
+  nameless vector returns NA); NOTE + counts; same gate/message
+  changes.  On complete-clinical cohorts fitPats == the frozen fit set
+  row-for-row, so the behavior is unchanged.
+* LRAcluster: `complete` becomes mode-conditional (full: samAll);
+  `clinTemplate` is built first and `complete` (clinical mode) is
+  re-derived from it so the frozen expression is value- and
+  order-identical; the per-k fit block branches explicitly (clinical:
+  the frozen `clinTemplate[names(rclust$cluster), ]` verbatim; full:
+  `clinTemplate[fitPats, ]` with `rclust$cluster[fitPats]`).
+* Docs: config.txt, CONFIG_REFERENCE.md (key table + §3 bullet),
+  README (input-contract section), the three step4 headers.
+
+Verification: the default mode is the frozen code path (the new
+expressions are active only under `clustfor == "full"` or in the
+replaced SNF stop); test-10 adds (a) the config-contract checks
+(default, step1 validation, meta freezing), (b) a full-mode run of case
+A — with 8/8 clinical rows it must be output-identical to the
+clinical-mode outputs (cluster CSVs, stdout, stats rda), (c) a
+partial-clinical scratch case (2 of 8 rows dropped) exercising ViLoN /
+SNF / LRA in both modes: full mode clusters all 8 (cluster CSV row
+count), the survival fit set is 6 (NOTE counts, KM-rda row count),
+SNF no longer stops, clinical mode still clusters the 6 (ViLoN/LRA) or
+the full 8 (SNF, O13 network), (d) the boundary: a clinical set with
+no usable row at all still hits the frozen align_clinical hard stop
+(unchanged; the zero-row fit-set gates in the code are defensive and
+unreachable while align_clinical rejects such inputs).
+
+Harness fixes found while wiring the tests:
+
+* helper-pipeline.R::vilon_ensure_case compared the manifest via
+  `readLines(man, n = 1)` against the multi-element `want` vector —
+  which never matched, so the case dir was re-seeded (wiped) on every
+  call (steps were memoized separately, so the suite still passed, but
+  any test-created scratch dir inside the case dir was destroyed by the
+  next call).  Now all manifest lines are compared.
+* The case-seed manifest now also hashes config.txt + vilon_common.R
+  (the meta rda is synthesized at seed time from them; a config-contract
+  change must force a re-seed or the cached meta lacks the new key).
+
+Suite: 593 → 657 (all pass; the step4 golden byte-identity tests
+confirm the default mode is unchanged).

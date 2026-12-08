@@ -30,13 +30,26 @@ vilon_ensure_case <- function(case_id, fixture, input_name,
                               annotation = "extract", root = REPO,
                               force = FALSE) {
   man <- file.path(root, "tests", "run", paste0(case_id, ".manifest"))
+  ## the meta rda is synthesized at seed time from the repo's config.txt +
+  ## vilon_common.R defaults (vilon_make_meta): include their content in
+  ## the manifest, or a config-contract change (a new key) would leave the
+  ## stale meta in a cached case and the steps would crash on the missing
+  ## key (vilon_case_hash covers them for step re-runs, not for the
+  ## one-time seed)
   want <- paste(sort(c(case_id, fixture, input_name, annotation,
-                       root, R.version.string)))
+                       root, R.version.string,
+                       hash_of(c(file.path(root, "config.txt"),
+                                 file.path(root, "vilon_common.R")),
+                               extra = "config-contract"))))
   cd <- file.path(root, "tests", "run", case_id)
-  ## marker of a fully seeded flat-layout case: the synthesized step1 meta
+  ## marker of a fully seeded flat-layout case: the synthesized step1 meta.
+  ## Compare ALL manifest lines: want is a vector, so the old
+  ## readLines(man, n = 1) never matched and re-seeded (wiped) the case
+  ## dir on every call -- fine while only steps were memoized, but it
+  ## destroyed scratch dirs a test created inside the case dir
   if (!force && file.exists(man) &&
       file.exists(file.path(cd, "meta.T.comPatients.THCA.rda")) &&
-      identical(trimws(readLines(man, n = 1)), want)) return(cd)
+      identical(trimws(readLines(man)), want)) return(cd)
   vilon_case(case_id, fixture, input_name, annotation, root)
   writeLines(want, man)
   cd

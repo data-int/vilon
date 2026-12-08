@@ -80,6 +80,17 @@ vilon_config_defaults <- function() {
     litbench = "none",  ## 'none' or a table name in literature/
     ## method toggles
     snf = "snf", lra = "lra",
+    ## which patients enter the de-novo (unsupervised) network/clustering
+    ## of the step4 methods: clinical = only patients with usable
+    ## survival data (the frozen default; the paper/production cohorts
+    ## carried complete clinical data, so the two modes coincide there
+    ## and clinical mode is bit-identical to the frozen recipe),
+    ## full = every data patient (de-novo clustering of the whole
+    ## cohort; the survival analysis is then restricted to the subset
+    ## of clustered patients with usable survival data).  The SNF
+    ## network already covers all data patients (O13 production
+    ## semantics); clustfor affects only the ViLoN/LRAcluster network.
+    clustfor = "clinical",
     ## parallelism
     cores = "8",
     ## SNF (frozen source hard-coded K=20, alpha=0.5, T=10; the merged

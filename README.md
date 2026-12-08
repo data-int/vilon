@@ -57,10 +57,16 @@ Create a **working root** (any directory) containing:
      match the patient columns of the data CSVs exactly. (SNF/LRA have
      a dash↔dot re-keying fallback that prints a `NOTE:` if it is
      needed.)
-   * Required columns: **`vitalstatus`** (0 = censored, 1 = event) and
-     **`time`** (numeric follow-up time; the paper uses days).
-   * Optional columns: `gender` (numeric), `yearstobirth` (numeric),
-     `pathologicstage` (character) — absent columns become NA.
+   * Required columns: **`vitalstatus`** (0 = alive/censored,
+     1 = dead), **`daystolastfollowup`** (days, for patients alive at
+     last check) and **`daystodeath`** (days, for dead patients).
+     The pipeline derives `time` from the two day columns, selecting
+     by `vitalstatus`; leave the not-applicable cell empty. (Empty
+     cells become NA; a row with no usable time/censor is dropped by
+     the method's pre-filter — see below and `clustfor`.)
+   * Optional columns: `gender` (male/female or 1/2), `yearstobirth`
+     (numeric), `pathologicstage` (character) — absent columns become
+     NA.
    * A `sample` column is optional; it is synthesized from the leading
      ID column when absent.
 3. **`config.txt`** (optional — defaults below; tab-separated
@@ -75,6 +81,24 @@ them in mind when preparing your data):
 * All survival fits additionally require **`time > 1`** (frozen paper
   recipe): patients with 0 < time ≤ 1 are in the networks/clustering
   but not in the cox/KM fit sets.
+
+**Clinical data for only some patients.**  This is supported via the
+`clustfor` config key (`clinical`, default, or `full`):
+
+* `clustfor=full` — the de-novo clustering (ViLoN, LRAcluster; the SNF
+  network already covers all patients) runs on **every** data patient,
+  and the survival analysis (cox stats, KM curves, stats tables) is
+  restricted to the clustered patients that carry usable survival data.
+  An explicit `NOTE:` is printed with the counts, and the cluster CSVs
+  give group assignments for the patients without survival data.  (A
+  clinical file with *no* usable row at all is still a hard error — the
+  frozen `align_clinical` data-integrity stop.)
+* `clustfor=clinical` (default) — the frozen behavior: clustering runs
+  on the patients with usable survival data.  On cohorts with complete
+  clinical data the two modes are bit-identical (the paper/production
+  cohorts were complete).
+
+See `CONFIG_REFERENCE.md` for the full contract.
 
 **Cohort size.** The k range is clamped to `min(kmax, n-1)` at run
 time and SNF's K to `n-1` (O10); zero-event fit sets are skipped with

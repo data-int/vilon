@@ -27,6 +27,13 @@
 ##   step1 meta rda.  Clinical data is optional: without it the
 ##   stratification still runs (cluster CSVs), but no KM rdas / stats
 ##   table are written.
+##
+##   clustfor selects the patients entering the de-novo clustering:
+##   clinical (default) = the pre-filtered clinical subset (the frozen
+##   behavior; bit-identical on complete-clinical cohorts), full = every
+##   data patient (the survival analysis is then restricted to the
+##   clustered patients with usable survival data, with an explicit
+##   NOTE).
 ##########################
 
 ## -- shared preamble: code root + config contract --
@@ -131,10 +138,17 @@ if (vilon_check_choice("lra", cfgTable$lra, c("lra", "none")) != "lra") {
     samAll <- colnames(Data[[paste0(dataTypes[1], "T")]])
     for (type in dataTypes)
         samAll <- intersect(samAll, colnames(Data[[paste0(type, "T")]]))
+    ## clustfor (frozen in the meta by step1): which patients enter the
+    ## de-novo clustering.  clinical = the pre-filtered clinical subset
+    ## (the frozen behavior, bit-identical on complete-clinical
+    ## cohorts); full = every data patient.
+    clustfor <- vilon_check_choice("clustfor", cfgTable$clustfor,
+                                   c("clinical", "full"))
     if (hasClinical) {
         clinical <- align_clinical(clinical, samAll)
-        complete <- intersect(rownames(clinical), samAll)
-        clinTemplate <- clinical[complete, ]
+        clinTemplate <- clinical[intersect(rownames(clinical), samAll), ]
+        complete <- if (clustfor == "full") samAll
+                    else intersect(rownames(clinTemplate), samAll)
     } else {
         complete <- samAll
     }
@@ -143,6 +157,17 @@ if (vilon_check_choice("lra", cfgTable$lra, c("lra", "none")) != "lra") {
         stop("LRAcluster needs at least 2 patients (found ", nPatients, ")")
     cat("Common patients across", length(dataTypes), "data types:",
         nPatients, "\n")
+
+    ## fit set: the clustered patients with a usable survival row.  In
+    ## clinical mode this is the whole network (the frozen behavior); in
+    ## full mode it is the intersection with the pre-filtered clinical
+    ## rows.
+    fitPats <- if (hasClinical) intersect(complete, rownames(clinTemplate))
+               else complete
+    if (hasClinical && length(fitPats) < nPatients)
+        cat("NOTE: LRAcluster survival analysis restricted to",
+            length(fitPats), "of", nPatients, "clustered patient(s) ",
+            "with usable survival data\n")
 
     dataInt <- dataTypes
 
@@ -214,9 +239,17 @@ if (vilon_check_choice("lra", cfgTable$lra, c("lra", "none")) != "lra") {
         outClusters <- data.frame(sample = names(rclust$cluster),
                                   int = unname(rclust$cluster))
         write.table(outClusters, file=paste0(results, "/integrated_stratification_LRA.", cn, ".clusters.csv"), row.names=F, sep=",", dec=".", quote=F)
-        if (hasClinical) {
-            dat <- clinTemplate[names(rclust$cluster), ] # make sure both objects have the same patient order
-            dat$int <- as.numeric(rclust$cluster)
+        if (hasClinical && length(fitPats) > 0) {
+            if (clustfor == "full") {
+                ## fit set: the clustered patients with a usable survival
+                ## row.  Patients without one stay in the network and in
+                ## the cluster CSVs and are excluded from the survival fits.
+                dat <- clinTemplate[fitPats, ]
+                dat$int <- as.numeric(rclust$cluster[fitPats])
+            } else {
+                dat <- clinTemplate[names(rclust$cluster), ] # make sure both objects have the same patient order
+                dat$int <- as.numeric(rclust$cluster)
+            }
 
             ## refactor to the factor with most patients
             dat$intF <- as.factor(dat$int);
@@ -239,7 +272,7 @@ if (vilon_check_choice("lra", cfgTable$lra, c("lra", "none")) != "lra") {
         }
     }
 
-    if (hasClinical) {
+    if (hasClinical && length(fitPats) > 0) {
         options(opt.prev);  ## revert to as before
         nevent <- sum(clinTemplate$censor)
         pvalThr <- as.numeric(cfgTable$pmodel)
@@ -325,6 +358,10 @@ if (vilon_check_choice("lra", cfgTable$lra, c("lra", "none")) != "lra") {
         save(stats, file=paste0("./", rdaNam, ".Rda"))
         cat("Step 4 - LRAcluster stratification - done (", nrow(stats),
             "model row(s) in ", rdaNam, ".Rda)\n")
+    } else if (hasClinical) {
+        cat("Step 4 - LRAcluster stratification - done (no clustered ",
+            "patient has usable survival data: cluster CSVs only, no ",
+            "stats table)\n")
     } else {
         cat("Step 4 - LRAcluster stratification - done (no clinical data:",
             "cluster CSVs only, no stats table)\n")
