@@ -119,7 +119,7 @@ ok(nrow(me$cfgTable) == 1 &&
    length(names(me$cfgTable)) == 13 && "clinical" %in% names(me$cfgTable),
    "cfgTable is a 1-row frame with the 12 keys + clinical")
 ok(identical(as.character(me$cfgTable$kmax), "9") &&
-   identical(as.character(me$cfgTable$snf.K), "5"),
+   identical(as.character(me$cfgTable$snf.K), "20"),
    "defaults apply when config.txt is absent")
 ok(identical(me$cfgTable$clinical, TRUE), "clinical auto-TRUE in meta")
 

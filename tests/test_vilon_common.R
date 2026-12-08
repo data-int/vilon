@@ -43,8 +43,8 @@ ok(identical(d$coxfor, "all") && identical(d$kmfor, "best"),
    "coxfor/kmfor = all/best")
 ok(identical(d$snf, "snf") && identical(d$lra, "lra"), "snf/lra toggles on")
 ok(identical(d$cores, "8"), "cores = 8")
-ok(identical(d$snf.K, "5") && identical(d$snf.alpha, "0.5") &&
-   identical(d$snf.T, "10"), "SNF K/alpha/T = 5/0.5/10 (parameterized)")
+ok(identical(d$snf.K, "20") && identical(d$snf.alpha, "0.5") &&
+   identical(d$snf.T, "10"), "SNF K/alpha/T = 20/0.5/10 (paper/prod value)")
 ok(!"clinical" %in% names(d), "clinical is NOT a config key (auto-derived)")
 
 ## --- reading: no file -> defaults ------------------------------------------
@@ -89,10 +89,10 @@ cat("repo config.txt\n")
 cfgR <- vilon_read_config(file.path(repo_root, "config.txt"))
 ok(identical(as.character(cfgR$kmin), "2") && identical(as.character(cfgR$kmax), "9"),
    "repo config.txt: kmin/kmax 2/9")
-ok(identical(as.character(cfgR$snf.K), "5") &&
+ok(identical(as.character(cfgR$snf.K), "20") &&
    identical(as.character(cfgR$snf.alpha), "0.5") &&
    identical(as.character(cfgR$snf.T), "10"),
-   "repo config.txt: SNF 5/0.5/10")
+   "repo config.txt: SNF 20/0.5/10")
 
 ## --- choice validation ------------------------------------------------------
 cat("choice validation\n")

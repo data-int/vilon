@@ -82,8 +82,10 @@ vilon_config_defaults <- function() {
     snf = "snf", lra = "lra",
     ## parallelism
     cores = "8",
-    ## SNF (frozen source hard-coded K=20, alpha=0.5, T=10)
-    snf.K = "5", snf.alpha = "0.5", snf.T = "10"
+    ## SNF (frozen source hard-coded K=20, alpha=0.5, T=10; the merged
+    ## default keeps the paper/production value K=20 -- D2, revised
+    ## 2026-12-07)
+    snf.K = "20", snf.alpha = "0.5", snf.T = "10"
   )
 }
 

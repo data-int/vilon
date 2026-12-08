@@ -218,7 +218,8 @@ names(ppClust) <- c(dataTypes)
 
 ## force a specific # of clusterings to make the analysis computable in a
 ## reasonable time; VI can compare groups with different # of clusterings
-## so we just take the best ICL per patient.  This range is the per-patient
+## so we just take the best ICL (Integrated Completed Likelihood, a
+## BIC-style model-selection score) per patient.  This range is the per-patient
 ## community-detection range, a separate config key pair
 ## (ppexplore.min/ppexplore.max) -- NOT kmin/kmax (which sets the final
 ## patient-patient stratification range below).  The frozen standalone

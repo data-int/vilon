@@ -1346,3 +1346,16 @@ five latent defects:
   section was rewritten: the pre-merge "2-type fails" expectation is gone
   post-merge — test-08 is the behavioral gate; case B now runs fully
   end-to-end).  test-07 matches the same artifact pair.
+
+## O20 (2026-12-07): SNF per-data-type affinityMatrix K-clamp (small cohorts)
+
+The D2 revision (snf.K default 5 → 20, user decision) exposed a latent
+crash in step4_SNF: only the final `SNF()` fusion call was clamped to
+`n-1` (O10); the per-data-type `affinityMatrix(dist, K, alpha)` call used
+the raw K.  SNFtool's `affinityMatrix` indexes `sortedColumns[, 1:K+1]`,
+so K+1 > n (an 8-patient toy with K=20) dies with "subscript out of
+bounds".  The frozen K=20 hard-code carries the same latent defect for
+any cohort with n < 21; the merged default K=5 had masked it.  Fix:
+clamp the per-type call to the same `min(K, nPatients - 1)` as the
+fusion call.  No effect at paper/prod scale (n=496 >> 20); the compare
+harness is untouched (explicit K=5 fixture config, n=496).

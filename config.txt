@@ -7,12 +7,20 @@
 ## with a warning.  See vilon_common.R::vilon_read_config() for the
 ## authoritative default set, and MERGE_NOTES.md for the contract.
 ##
+## READ ONCE, BY STEP1, AND FROZEN INTO meta.T.comPatients.<can>.rda:
+## steps 2-5 consume the snapshot from the meta and never read this
+## file, so a config change only takes effect after re-running step1.
+##
 ## (The frozen web-server version namespaced every key with an 'online.'
 ## prefix; the merged standalone contract drops that prefix.)
 
-## -- clustering range (applied to ViLoN + LRAcluster) --
-## the explore range is clamped to min(kmax, n-1) so small cohorts do not
-## crash the block-model / kmeans calls
+## -- final stratification range (applied to ViLoN, SNF and LRAcluster) --
+## kmin/kmax bound the patient-cluster count k.  At run time the upper
+## end is clamped to n-1, where n = the number of patients in the
+## method's patient network (ViLoN: patients common to all data types
+## after the clinical filter; SNF: network patients; LRAcluster: patients
+## complete across all types).  k = n is degenerate, so this keeps small
+## cohorts from crashing spectralClustering/kmeans/BM_gaussian.
 kmin	2
 kmax	9
 
@@ -57,7 +65,7 @@ cores	8
 
 ## -- SNF parameters (MERGE: parameterized; the frozen source hard-coded
 ##    K=20, alpha=0.5, T=10).  K is clamped to n-1 at run time.
-snf.K	5
+snf.K	20
 snf.alpha	0.5
 snf.T	10
 

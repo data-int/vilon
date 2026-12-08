@@ -179,7 +179,10 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
     ## pair-wise distance -> k-NN similarity graphs
     distData <- lapply(normData, function(nd) {
         dist <- dist2(as.matrix(nd), as.matrix(nd))
-        W <- affinityMatrix(dist, K, alpha)
+        ## O20: affinityMatrix needs K+1 <= n as well -- clamp to the
+        ## same n-1 as the fusion call below (the frozen K=20 hard-code
+        ## carries the same latent crash for cohorts with n < 21)
+        W <- affinityMatrix(dist, min(K, nPatients - 1), alpha)
         return(W)
     })
 

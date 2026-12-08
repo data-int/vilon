@@ -89,7 +89,7 @@ export VILON_ROOT=/path/to/this/repo        # or run from inside the repo
 mkdir run-THCA && cd run-THCA
 # ... place the *.csv files and config.txt here ...
 
-Rscript $VILON_ROOT/step1_getData.ViLoN.R . .     # read + combine data
+Rscript $VILON_ROOT/step1_getData.ViLoN.R . .     # read data; freezes config.txt into the meta
 Rscript $VILON_ROOT/step2_normData.ViLoN.R .      # DE per patient
 snakemake -s $VILON_ROOT/step3_genBPGs.ViLoN.py -j $(nproc)   # bpgs/
 Rscript $VILON_ROOT/step4_ViLoN.R                 # run FROM the working root
@@ -100,24 +100,29 @@ xvfb-run -a Rscript $VILON_ROOT/step5_genFigs.R   # (drop xvfb-run on desktops)
 
 Steps 2–5 all read their inputs from the **current directory** (the
 working root); step3 resolves the perl panel and gene-set files against
-the code root, so it can be run from anywhere via `-s`. The `LRA` and
-`SNF` methods can be disabled via `lra=none` / `snf=none`; clinical is
-optional — without it the stratification still runs (cluster CSVs) but
-no stats tables or KM figures are produced.
+the code root, so it can be run from anywhere via `-s`.  All three
+step4 commands can be run unconditionally: a method set to `snf=none` /
+`lra=none` is a graceful no-op (prints "… disabled … nothing to do.") —
+the toggle *allows* the method, it does not *trigger* it.  And
+`config.txt` is read **once, by step1**, and frozen into the meta rda —
+steps 2–5 never see the file, so a config change requires re-running
+step1 (full contract: `CONFIG_REFERENCE.md`).  Clinical is optional —
+without it the stratification still runs (cluster CSVs) but no stats
+tables or KM figures are produced.
 
 ## Config keys (defaults)
 
 | key | default | meaning |
 |---|---|---|
-| `kmin`, `kmax` | 2, 9 | patient-stratification k range (clamped to n−1) |
+| `kmin`, `kmax` | 2, 9 | k = number of patient clusters; the stratification is evaluated for every k in the range (clamped to n−1) |
 | `ppexplore.min`, `ppexplore.max` | 2, Inf | **per-patient** SBM explore range in step4_ViLoN — independent of kmin/kmax. 2/Inf = the paper's recipe; the Jan-2023 web deployment behaved as 2/9 (`ppexplore.max 9` reproduces it; CONFIG_DELTA D1) |
 | `pmodel` | 1 | BH-adjusted q threshold for model selection **into the step4 stats tables** |
 | `ppairwise` | 0.05 | pairwise-coefficient p threshold in the stats tables |
 | `coxfor`, `kmfor` | all, best | `all` / `best` / `none`: which models get cox stats / KM curves |
 | `litbench` | none | literature benchmark, **opt-in** (`none` or a table name in `literature/`) |
-| `snf`, `lra` | snf, lra | method toggles (`snf`/`none`, `lra`/`none`) |
-| `cores` | 8 | doMC threads for step2 and the step4 per-patient loops |
-| `snf.K`, `snf.alpha`, `snf.T` | 5, 0.5, 10 | SNF parameters (clamped to n−1) |
+| `snf`, `lra` | snf, lra | method toggles (`snf`/`none`, `lra`/`none`); `none` = that step4 is a no-op (the scripts are always run) |
+| `cores` | 8 | doMC threads for step2 and the step4 per-patient loops (not auto-detected; set to your machine) |
+| `snf.K`, `snf.alpha`, `snf.T` | 20, 0.5, 10 | SNF parameters (K = paper/production value; clamped to n−1) |
 
 The **step5 summary-table significance filter is hard-coded to
 q.model < 0.05** (frozen-main behavior, O14); `pmodel` governs only
@@ -138,7 +143,6 @@ step4's model selection.
 * step5: `results/significant_model_results.csv` **or**
   `results/nonesig.txt` (see below), `results/km_*.png`,
   `results/comparison.png`.
-
 ## What is NOT an error (expected messages and outcomes)
 
 1. **coxphf convergence failure.** If a k-partition yields a model that
@@ -198,8 +202,10 @@ pins are for the harness, not for new-data runs.
 ## Related documents
 
 * `MERGE_NOTES.md` — what the merge changed vs the frozen versions,
-  with evidence (O1–O19).
+  with evidence (O1–O20).
 * `CONFIG_DELTA.md` — config contract + the paper-recipe deltas (D1).
+* `CONFIG_REFERENCE.md` — every config key: defaults, validation,
+  consuming step, consequences; per-version default comparison.
 * `./README` — the **original standalone** runbook (historical; its
   TCGA2STAT flow is replaced by step1's local-CSV reader).
 * Companion analysis docs (paper reproduction):

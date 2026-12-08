@@ -25,7 +25,7 @@ accident.  Sources:
 | coxfor | all (code fits every k) | `online.coxfor` = all | all | all | all | all |
 | kmfor | all (code draws every k) | `online.kmfor` = best | best | best | best | best |
 | litbench | **ON, hard-wired** (`step5` reads `literature/tcga_cell14_clinRiskRes.txt`) | not present (no benchmark logic in online step5) | not present | none | none (opt-in) | none |
-| snf | ON, K=20, alpha=0.5, T=10 hard-coded | `online.snf` = snf; K=20/0.5/10 hard-coded | same | snf; K=20/0.5/10 | snf; **K=5**, alpha=0.5, T=10 | snf; **K=5** |
+| snf | ON, K=20, alpha=0.5, T=10 hard-coded | `online.snf` = snf; K=20/0.5/10 hard-coded | same | snf; K=20/0.5/10 | snf; K=20, alpha=0.5, T=10 (D2, revised 2026-12-07) | snf; K=20 |
 | lra | ON (separate `LRAcluster` step, always run) | `online.lra` = *(empty → off)* | empty | none | lra (on) | lra |
 | cores | 30 (`cores <- 30/threads`) | fallback 8 (code); **no `online.cores` key in config** | 8 | 64 | 8 | 8 |
 | per-patient explore range (step4 ViLoN) | 2 … Inf (hard-coded) | **2 … 9 (from `online.kmin`/`online.kmax`)** | **2 … Inf** (hard-coded Feb-3 edit, post-run) | 2/Inf (default) | **2/Inf (config keys `ppexplore.min`/`ppexplore.max` — D1 resolved 2026-12-07)** | 2/Inf (active lines) |
@@ -96,11 +96,17 @@ through the config file; each had to be decided in code.
   default: it is a property of one deployment's config, not of the
   algorithm, and the paper's results were produced with 2/Inf.
 
-* **D2 — snf.K default: 5 (merged) vs 20 (frozen sources).**
-  Merged code parameterized the hard-coded K=20; the shipped default is 5
-  (cheap) while the paper-repro config sets 20 for reproduction parity
-  (production W == merged W to 2.78e-17 with K=20).  Decision: keep 5 as
-  the *generic* default; document 20 as the paper/prod value.  Accepted.
+* **D2 — snf.K default: 20 (merged) — REVISED 2026-12-07.**
+  Merged code parameterized the hard-coded K=20; the first merge shipped
+  5 as a cheap generic default, with the paper-repro config setting 20
+  for reproduction parity (production W == merged W to 2.78e-17 with
+  K=20).  **Revised (user decision 2026-12-07):** the default is the
+  paper/production value **20** again — 5 was chosen only for cheap
+  testing, was never validated against a paper result, and a research
+  tool's default should reproduce the published method.  Unit-test
+  expectations were updated to match; the test/compare harnesses keep
+  their explicit `snf.K 5` fixture configs for speed (they write
+  config.txt explicitly, so the default change does not touch them).
 
 * **D3 — cox-fit patient filter `time>1` vs `time>0`.**
   Inherited verbatim from the frozen sources (ViLoN `time>1`, SNF `time>0`).
