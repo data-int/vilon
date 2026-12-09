@@ -73,6 +73,18 @@ lra	lra
 ## and LRAcluster networks.
 clustfor	clinical
 
+## -- per-patient monitoring (step4 ViLoN; O24)
+## ppmon 0 (default) = the frozen behavior.  ppmon 1 = a start/done
+## progress line per patient (live with stdbuf -o0 -e0) + a per-patient
+## checkpoint file as each patient completes (results/ppClust_<type>/);
+## a later run reuses the valid checkpoints instead of recomputing (a
+## dead worker or crash loses only the in-flight patients; a
+## clinical-only change re-runs only the survival tail).  VILON_STEP4_INTERIM=1
+## additionally enables a READ-ONLY interim analysis on the completed
+## checkpoints (requires ppmon 1; outputs under results/interim/ with an
+## INTERIM stats label, safe to run alongside the main run).
+ppmon	0
+
 ## -- worker threads for the parallel steps
 cores	8
 

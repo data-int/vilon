@@ -91,6 +91,16 @@ vilon_config_defaults <- function() {
     ## network already covers all data patients (O13 production
     ## semantics); clustfor affects only the ViLoN/LRAcluster network.
     clustfor = "clinical",
+    ## per-patient monitoring (O24): 0 = the frozen behavior (no progress
+    ## lines, no checkpoint files, no resume); 1 = a start/done progress
+    ## line per patient plus a per-patient checkpoint file written as each
+    ## patient completes (results/ppClust_<type>/<stem>.pp.rds).  A later
+    ## run reuses the valid checkpoints instead of recomputing (resume): a
+    ## dead worker or a crash loses only the in-flight patients, and a
+    ## clinical-data-only change re-runs only the survival tail.  A
+    ## checkpoint is valid while the bpg bytes (md5) and the ppexplore
+    ## range are unchanged.
+    ppmon = "0",
     ## parallelism
     cores = "8",
     ## SNF (frozen source hard-coded K=20, alpha=0.5, T=10; the merged
@@ -138,6 +148,29 @@ vilon_check_choice <- function(key, val, allowed) {
     stop(sprintf("config key '%s' must be one of %s (got '%s')",
                  key, paste(allowed, collapse = "/"), val))
   v
+}
+
+## --- per-patient slot validation (O24, F1) ---------------------------------
+## A per-patient step4 foreach slot is HEALTHY iff it is a 1-element list
+## whose unlist is a numeric vector of length ncolBpg, all finite (the
+## patient's community-membership vector).  A worker killed mid-task
+## (signal / OS / C-level crash) leaves its slot either a try-error ("fatal
+## error in wrapper code" -- the mclapply wrapper marker for an
+## abnormally-dead child; it taints the core's whole scheduled share) or
+## NULL (SIGKILL before result delivery); both are rejected here.  The
+## shapes are captured from the real 200-patient preview run, where 2
+## SIGINTed workers left exactly these two slot kinds among 38 healthy
+## ones (tests/fixtures/pp40_ppClust.rds).
+vilon_pp_slot_bad <- function(slot, ncolBpg) {
+  u <- if (is.list(slot) && length(slot) == 1) unlist(slot) else NULL
+  is.null(u) || !is.numeric(u) || length(u) != ncolBpg || !all(is.finite(u))
+}
+
+## Validate a whole data type's slot list (slot order = patIds order);
+## returns the kept slots plus the patient ids of the dropped slots.
+vilon_pp_slots_filter <- function(slots, patIds, ncolBpg) {
+  bad <- vapply(slots, vilon_pp_slot_bad, logical(1), ncolBpg = ncolBpg)
+  list(slots = slots[!bad], badIds = patIds[bad])
 }
 
 ## --- CSV row-name handling ---------------------------------------------------

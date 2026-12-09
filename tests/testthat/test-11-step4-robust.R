@@ -1,0 +1,307 @@
+# ---------------------------------------------------------------------------
+# O24: step4 robustness for long production runs (the epu25 200/389-patient
+# runs).  All subtests ride on the memoized case A (8x500 3-type toy):
+#
+#   (a) ppmon config contract (default 0 = frozen behavior, validation,
+#       meta freezing)
+#   (b) F1: per-patient slot validator -- synthetic dead-worker shapes and
+#       the REAL preview fixture (38 healthy 1319-dim slots + the 2
+#       genuine try-error objects left by SIGINTed mclapply workers)
+#   (c) F2: a REAL doMC run (dynamic dispatch, cores=2) is VALUE-identical
+#       to the sequential pinned run -- the scheduling-independence claim
+#       (BM_gaussian consumes no R RNG stream) verified end to end
+#   (d) ppmon=1: checkpoint + progress lines, artifacts unchanged, and
+#       resume (deleted + corrupted checkpoints recompute only the missing
+#       slots, outputs identical, happy path writes no raw dump)
+#   (e) interim: read-only analysis on the completed checkpoints --
+#       outputs under results/interim/ with the INTERIM label, k clamped
+#       to the finished subset, final root-level artifacts byte-identical
+# ---------------------------------------------------------------------------
+
+## -- scratch-case builder (pattern: test-10's clustfor scratch) ----------
+SCRATCH_BASE <- "step4robust_scratch"
+
+vilon_robust_scratch <- function(case_cd, name, config_lines, root = REPO) {
+  cd <- file.path(case_cd, paste0(SCRATCH_BASE, "_", name))
+  unlink(cd, recursive = TRUE)
+  dir.create(cd)
+  for (f in c("bpgs", "data", "vilon_common.R",
+              "rnaseq.meth.cnvsnp.T.comPatients.THCA.rda"))
+    file.copy(file.path(case_cd, f), cd, recursive = TRUE)
+  file.symlink(file.path(root, "literature"), file.path(cd, "literature"))
+  file.symlink(file.path(root, "LRAcluster", "R"), file.path(cd, "R"))
+  writeLines(config_lines, file.path(cd, "config.txt"))
+  vilon_make_meta(cd, "thca_toy_8x500.rda", "rnaseq.meth.cnvsnp", root)
+  invisible(cd)
+}
+
+## pinned (sequential backend + fixed seed, via the [PIN] patch) step4
+run_step4_pinned <- function(cd, root = REPO) {
+  p <- patch_script("step4_ViLoN.R", cd, root)
+  st <- run_cmd(cd, paste0("Rscript ", shq(p), " > step4vilon.out"),
+                file.path(cd, "step4vilon.err"),
+                extra_env = vilon_ver_env(root))
+  if (st != 0) {
+    cat(readLines(file.path(cd, "step4vilon.err"), warn = FALSE), sep = "\n")
+    stop("pinned step4 failed (status ", st, ")")
+  }
+  invisible(readLines(file.path(cd, "step4vilon.out"), warn = FALSE))
+}
+
+## UNpatched step4 (the real backend; the F2 doMC test + the interim pass)
+run_step4_raw <- function(cd, root = REPO, extra_env = NULL) {
+  st <- run_cmd(cd, paste0("Rscript ", shq(file.path(root, "step4_ViLoN.R")),
+                           " > step4vilon.out"),
+                file.path(cd, "step4vilon.err"),
+                extra_env = c(extra_env, vilon_ver_env(root)))
+  if (st != 0) {
+    cat(readLines(file.path(cd, "step4vilon.err"), warn = FALSE), sep = "\n")
+    stop("step4 failed (status ", st, ")")
+  }
+  invisible(readLines(file.path(cd, "step4vilon.out"), warn = FALSE))
+}
+
+## sample IDs of a step4 ViLoN cluster CSV (row.names=TRUE -> the empty
+## first header cell lifts the patient IDs into the ROWNAMES)
+robust_clust_samples <- function(f) {
+  d <- read.csv(f, check.names = FALSE, stringsAsFactors = FALSE)
+  if ("sample" %in% colnames(d)) d$sample else rownames(d)
+}
+
+## patient IDs from the case bpg file names (prefix/suffix stripping: no
+## dot-parsing, so it is safe for dotted IDs as well)
+robust_bpg_ids <- function(cd) {
+  rnk <- list.files(file.path(cd, "bpgs"),
+                    pattern = "^THCA\\.rnaseq\\..*\\.bpg$")
+  ids <- sub("\\.prior01\\.bpg$", "", rnk)
+  sub("^THCA\\.rnaseq\\.[^.]+\\.", "", ids)
+}
+
+## the bpg column count of a scratch case (the comm vector length)
+robust_ncol_bpg <- function(cd) {
+  f <- list.files(file.path(cd, "bpgs"), pattern = "\\.bpg$", full.names = TRUE)
+  ncol(read.table(f[1], header = FALSE, nrows = 2))
+}
+
+test_that("ppmon config contract (default, validation, freezing)", {
+  cfg <- vilon_config_defaults()
+  expect_equal(cfg$ppmon, "0", label = "default is the frozen behavior")
+
+  ## known key: parses without the unknown-key warning
+  tf <- tempfile("vilon_ppmon_"); dir.create(tf)
+  on.exit(unlink(tf, recursive = TRUE))
+  writeLines("ppmon\t1", file.path(tf, "config.txt"))
+  expect_no_warning(cfgT <- vilon_read_config(file.path(tf, "config.txt")))
+  expect_equal(as.character(cfgT$ppmon), "1", label = "ppmon is a known key")
+
+  ## the validator accepts exactly 0/1 (step1 fail-fast + step4 consume)
+  expect_equal(vilon_check_choice("ppmon", "0", c("0", "1")), "0")
+  expect_equal(vilon_check_choice("ppmon", "1", c("0", "1")), "1")
+  expect_error(vilon_check_choice("ppmon", "2", c("0", "1")),
+               label = "unknown value is a hard error")
+
+  ## the case meta carries the frozen default (step1 freezes the config)
+  cd <- vilon_ensure_case(CASE_A, FIX3, "rnaseq.meth.cnvsnp", "extract")
+  e <- new.env()
+  load(file.path(cd, "meta.T.comPatients.THCA.rda"), envir = e)
+  expect_equal(as.character(e$cfgTable$ppmon), "0",
+               label = "meta freezes the default ppmon")
+})
+
+test_that("F1: the slot validator accepts healthy slots, rejects dead-worker shapes", {
+  ## synthetic shapes (5-dim stand-in for the 1319-dim comm vector)
+  expect_false(vilon_pp_slot_bad(list(p = 1:5), 5), label = "healthy slot")
+  expect_true(vilon_pp_slot_bad(list(p = 1:4), 5), label = "wrong length")
+  expect_true(vilon_pp_slot_bad(list(p = c(1, NA, 3)), 3), label = "NA value")
+  expect_true(vilon_pp_slot_bad(list(p = 1:5, q = 1:5), 5),
+              label = "2-element slot")
+  expect_true(vilon_pp_slot_bad(try(stop("fatal error in wrapper code")), 5),
+              label = "try-error (the mclapply dead-wrapper marker)")
+  expect_true(vilon_pp_slot_bad(NULL, 5), label = "NULL (SIGKILL slot)")
+
+  ## the filter keeps the healthy slots and names the dropped patients
+  slots <- list(list(A = 1:5), try(stop("boom")), NULL, list(D = 1:5))
+  f <- vilon_pp_slots_filter(slots, c("A", "B", "C", "D"), 5)
+  expect_equal(length(f$slots), 2, label = "2 kept")
+  expect_equal(f$badIds, c("B", "C"), label = "the 2 dead workers named")
+
+  ## REAL-WORLD fixture: the 40-patient preview run lost 2 workers to a
+  ## SIGINT experiment; the fixture holds their exact slot shapes in
+  ## production form (38 healthy 1319-dim slots + 2 try-error objects)
+  x <- readRDS(file.path(REPO, "tests", "fixtures", "pp40_ppClust.rds"))
+  patIds <- paste0("pat", seq_along(x))
+  f <- vilon_pp_slots_filter(x, patIds, 1319)
+  expect_equal(length(f$slots), 38, label = "38 of 40 slots healthy")
+  expect_equal(f$badIds, c("pat27", "pat30"),
+               label = "exactly the 2 SIGINTed workers")
+})
+
+test_that("F2: a real doMC run is value-identical to the sequential pinned run", {
+  cd <- ensure_a("step4vilon")
+  sc <- vilon_robust_scratch(cd, "domc", c("cores\t2"))
+  out <- run_step4_raw(sc)
+  expect_true(any(grepl("Using 2 cores", out)), label = "doMC(2) active")
+  expect_true(any(grepl("Patients with bpgs in all 3 data types: 8", out)))
+
+  ## the per-patient results are scheduling-independent (BM_gaussian
+  ## consumes no R RNG stream), so every artifact value matches the
+  ## sequential pinned run exactly (kmin=2..kmax=9 clamped to 2:7)
+  for (k in 2:7) {
+    f <- sprintf("results/integrated_stratification_ViLoN.%d.clusters.csv", k)
+    expect_equal(robust_clust_samples(file.path(sc, f)),
+                 robust_clust_samples(file.path(cd, f)),
+                 label = paste0("ViLoN k=", k, " cluster CSV identical"))
+  }
+  a <- new.env()
+  load(file.path(sc, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = a)
+  b <- new.env()
+  load(file.path(cd, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = b)
+  expect_identical(a$stats, b$stats, label = "ViLoN stats rda identical")
+})
+
+test_that("ppmon=1: checkpoints + progress, resume recovers, happy path writes nothing extra", {
+  cd <- ensure_a("step4vilon")
+  sc <- vilon_robust_scratch(cd, "ppmon1", c("ppmon\t1", "cores\t8"))
+
+  ## -- full run: 3 types x 8 patients = 24 checkpoint files + 24 done
+  ##    lines; artifacts identical to the ppmon=0 pinned run --
+  out <- run_step4_pinned(sc)
+  expect_true(any(grepl("STEP4 pp resume \\(rnaseq\\): 0 of 8", out)),
+              label = "fresh run: nothing to resume")
+  expect_equal(length(grep("STEP4 pp .*: done", out)), 24,
+               label = "one done line per patient per type")
+  for (t in c("rnaseq", "meth", "cnvsnp")) {
+    ck <- list.files(file.path(sc, "results", paste0("ppClust_", t)),
+                     pattern = "\\.pp\\.rds$")
+    expect_equal(length(ck), 8, label = paste0(t, ": 8 checkpoints"))
+  }
+  for (k in 2:7) {
+    f <- sprintf("results/integrated_stratification_ViLoN.%d.clusters.csv", k)
+    expect_equal(robust_clust_samples(file.path(sc, f)),
+                 robust_clust_samples(file.path(cd, f)),
+                 label = paste0("ViLoN k=", k, " cluster CSV identical"))
+  }
+  a <- new.env()
+  load(file.path(sc, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = a)
+  b <- new.env()
+  load(file.path(cd, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = b)
+  expect_identical(a$stats, b$stats, label = "stats rda identical (ppmon 0/1)")
+  expect_false(file.exists(file.path(sc, "results",
+                                     "step4_ppClust_rnaseq.raw.rds")),
+               label = "no dead-worker raw dump on the happy path")
+
+  ## -- simulate lost checkpoints: 2 patients deleted in ALL 3 types, 1
+  ##    more corrupted (a worker killed mid saveRDS) in rnaseq --
+  ids <- robust_bpg_ids(sc)
+  pick2 <- ids[c(2, 5)]
+  pickCorrupt <- ids[7]
+  nBpg <- robust_ncol_bpg(sc)
+  for (t in c("rnaseq", "meth", "cnvsnp")) {
+    for (id in pick2) {
+      f <- list.files(file.path(sc, "results", paste0("ppClust_", t)),
+                      paste0("\\.", id, "\\.prior01\\.pp\\.rds$"))
+      expect_equal(length(f), 1, label = "checkpoint found")
+      file.remove(file.path(sc, "results", paste0("ppClust_", t), f))
+    }
+  }
+  fc <- list.files(file.path(sc, "results", "ppClust_rnaseq"),
+                   paste0("\\.", pickCorrupt, "\\.prior01\\.pp\\.rds$"))
+  expect_equal(length(fc), 1)
+  writeLines("garbage", file.path(sc, "results", "ppClust_rnaseq", fc))
+
+  ## -- resume run: only the 3 missing rnaseq slots + 2 per other type
+  ##    recompute (7 done lines); outputs identical to the full run --
+  out2 <- run_step4_pinned(sc)
+  expect_true(any(grepl("STEP4 pp resume \\(rnaseq\\): 5 of 8", out2)),
+              label = "rnaseq: 2 deleted + 1 corrupted recomputed")
+  expect_true(any(grepl("STEP4 pp resume \\(meth\\): 6 of 8", out2)))
+  expect_true(any(grepl("STEP4 pp resume \\(cnvsnp\\): 6 of 8", out2)))
+  expect_equal(length(grep("STEP4 pp .*: done", out2)), 7,
+               label = "exactly the missing slots recomputed")
+  for (k in 2:7) {
+    f <- sprintf("results/integrated_stratification_ViLoN.%d.clusters.csv", k)
+    expect_equal(robust_clust_samples(file.path(sc, f)),
+                 robust_clust_samples(file.path(cd, f)),
+                 label = paste0("ViLoN k=", k, " identical after resume"))
+  }
+  a2 <- new.env()
+  load(file.path(sc, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = a2)
+  expect_identical(a2$stats, b$stats, label = "stats identical after resume")
+  ## the corrupted checkpoint was rewritten as a valid one
+  z <- readRDS(file.path(sc, "results", "ppClust_rnaseq", fc))
+  expect_false(vilon_pp_slot_bad(stats::setNames(list(z$comm), z$p1), nBpg),
+               label = "corrupted checkpoint re-validated")
+  ## the happy-path raw dump still absent
+  expect_false(file.exists(file.path(sc, "results",
+                                     "step4_ppClust_rnaseq.raw.rds")))
+})
+
+test_that("interim: read-only analysis on completed checkpoints, finals untouched", {
+  cd <- ensure_a("step4vilon")
+  sc <- vilon_robust_scratch(cd, "interim", c("ppmon\t1", "cores\t8"))
+  run_step4_pinned(sc) ## full run: 8 checkpoints per type
+
+  ids <- robust_bpg_ids(sc)
+  id1 <- ids[3]
+  ## snapshot the FINAL (root-level) artifacts
+  rootArt <- c(list.files(sc, pattern = "^vilon\\.clusters\\.[0-9]+\\.Rda$"),
+               "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda")
+  md5before <- vapply(rootArt, function(f)
+      as.character(tools::md5sum(file.path(sc, f))), character(1))
+
+  ## drop one patient's checkpoints in all 3 types (a patient that never
+  ## finished -- the interim pass must analyze the 7 that did)
+  for (t in c("rnaseq", "meth", "cnvsnp")) {
+    f <- list.files(file.path(sc, "results", paste0("ppClust_", t)),
+                    paste0("\\.", id1, "\\.prior01\\.pp\\.rds$"))
+    expect_equal(length(f), 1)
+    file.remove(file.path(sc, "results", paste0("ppClust_", t), f))
+  }
+
+  outi <- run_step4_raw(sc, extra_env = c(VILON_STEP4_INTERIM = "1"))
+  expect_true(any(grepl("INTERIM ANALYSIS: 7 of 8", outi)),
+              label = "the provisional banner")
+  expect_true(any(grepl("\\[INTERIM: provisional\\]", outi)))
+
+  ## cluster CSVs: 7 rows each, under results/interim/, k clamped to 2:6
+  ## (n-1 for the 7-patient network); no k=7 file
+  for (k in 2:6) {
+    f <- file.path(sc, "results", "interim",
+                   sprintf("integrated_stratification_ViLoN.%d.clusters.csv", k))
+    expect_true(file.exists(f), label = paste0("k=", k, " interim CSV"))
+    expect_equal(nrow(read.csv(f, check.names = FALSE,
+                               stringsAsFactors = FALSE)), 7)
+  }
+  expect_false(file.exists(file.path(sc, "results", "interim",
+                    "integrated_stratification_ViLoN.7.clusters.csv")))
+
+  ## stats: the INTERIM label column + fullSize = the finished count
+  st <- new.env()
+  load(file.path(sc, "results", "interim",
+                 "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = st)
+  expect_true("runStatus" %in% colnames(st$stats),
+              label = "the 'not the final result' indicator")
+  if (nrow(st$stats) > 0)
+    expect_true(all(grepl("^INTERIM: provisional on 7 of 8",
+                          st$stats$runStatus)))
+  expect_true(nrow(st$stats) == 0 || all(st$stats$fullSize == 7))
+
+  ## KM rda under the interim dir: the 7 finished patients (the toy is
+  ## all-censored -> 0 events -> cox skipped, dat still written)
+  ee <- new.env()
+  load(file.path(sc, "results", "interim", "vilon.clusters.2.Rda"), envir = ee)
+  expect_equal(nrow(ee$dat), 7, label = "interim KM rda = 7 finished")
+
+  ## the final root-level artifacts are byte-identical to before
+  md5after <- vapply(rootArt, function(f)
+      as.character(tools::md5sum(file.path(sc, f))), character(1))
+  expect_identical(md5after, md5before, label = "final artifacts untouched")
+
+  ## read-only: the checkpoint set is unchanged (7 per type), no raw dump
+  for (t in c("rnaseq", "meth", "cnvsnp"))
+    expect_equal(length(list.files(file.path(sc, "results",
+                                           paste0("ppClust_", t)),
+                                   pattern = "\\.pp\\.rds$")), 7)
+  expect_false(file.exists(file.path(sc, "results",
+                                     "step4_ppClust_rnaseq.raw.rds")))
+})

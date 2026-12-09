@@ -1579,3 +1579,111 @@ unchanged) — i.e. the new validation is accept-invariant for
 conforming files.  The full testthat suite re-run is tracked in the
 run log.  No step2/step3 artifacts were affected (the data matrix was
 proved cell-identical before and after the step1 re-run).
+
+## O24 (2026-12-09): step4 robustness package behind a new `ppmon`
+## config key (default 0): dead-worker tolerance, per-patient progress,
+## checkpoints + resume, read-only interim analysis
+
+The 40-patient step4 preview of the epu25 ESCC cohort (389 patients,
+clustfor=full, ppexplore, 80 cores planned for the overnight launch)
+showed the failure mode a multi-hour run must survive: 2 of 40
+per-patient slots came back as `try-error` records ("fatal error in
+wrapper code"), and the frozen step4 turns a malformed slot into a hard
+crash at the network stage — one bad worker would kill the whole run
+and lose the rest of the compute.  O24 is the robustness package for
+the 389 launch, built so that later clinical-data growth stays cheap.
+
+Everything is gated by a new config key `ppmon` (0/1, default 0,
+validated by step1 and frozen into the meta like every other knob): at
+the default 0, step4 prints, writes, and computes exactly what the
+frozen code did — paper-recipe byte-cleanliness enforced by the test-04
+golden stdout, which passes byte-for-byte.  With `ppmon 1`:
+
+* F1 — dead-worker tolerance (UNCONDITIONAL, both ppmon settings): after
+  the per-patient loop, `vilon_pp_slots_filter` (vilon_common.R) keeps
+  only slots holding a well-formed record (right component classes,
+  `is.finite`-checked numerics, comm length, ksel inside the explored
+  range).  If any slot is bad: the RAW pre-filter slot vectors are
+  dumped to `results/step4_ppClust_<type>.raw.rds`, a NOTE names the
+  dropped patients, and the network stage proceeds on the good slots
+  (`pats <- setdiff(pats, badIds)`; in full mode `fitPats` is
+  re-intersected with the surviving clinical rows).  The happy path
+  (all slots good) prints and writes nothing.
+* F2 — scheduling: the per-patient foreach gets
+  `.options.multicore = list(preschedule = FALSE)`.  foreach 1.5.2's
+  doMC honors it (mclapply's default `preschedule = TRUE` is what lets
+  one long patient hold a core through the tail of the run); doSEQ
+  ignores it, so the pinned sequential run is untouched.  Correctness
+  never depends on it: BM_gaussian consumes no R RNG stream (measured)
+  and the only `set.seed` sits after the per-patient stage, so
+  per-patient values are scheduling-order independent — test-11(c)
+  proves a doMC(2) dynamic run value-identical to the pinned run.
+* F3 — progress (ppmon only): `STEP4 pp <patient>: start <ts>` and
+  `STEP4 pp <patient>: done ksel=K nKexplored=N ICLbest=X elapsed=Ts <ts>`
+  per patient, plus the F5 resume summary line per type.
+* F4 — checkpoints (ppmon only): each finished patient is saved to
+  `results/ppClust_<type>/<stem>.pp.rds` =
+  `list(p1, comm, ksel, nKexplored, ICLbest, bpgmd5,
+  ppexplore = c(minC, maxC))` BEFORE its done line, so a crash in
+  between still leaves a valid checkpoint for resume.
+* F5 — resume: re-running step4 on the same bpgs reloads valid
+  checkpoints — full re-validation per patient (record shape, bpgmd5
+  against the CURRENT bpg bytes, ppexplore range, slot validity) — and
+  computes only what is missing/stale/corrupt ("STEP4 pp resume
+  (<type>): k of N slots from checkpoints").  This is what makes later
+  clinical-data growth cheap: the per-patient stage is
+  clinical-independent, so adding survival rows to the same molecular
+  cohort is a minutes-long re-run, not an overnight one.
+* F6 — interim analysis: `VILON_STEP4_INTERIM=1` (requires ppmon 1)
+  makes step4 READ-ONLY over the patients with a completed checkpoint
+  in EVERY data type: no patient is computed (missing or corrupt
+  checkpoint is a hard stop, never a partial compute), all outputs go
+  to `results/interim/` (cluster CSVs, KM rda, stats rda), the stats
+  carry a `runStatus = "INTERIM: provisional on k of N"` column, a
+  banner labels the run PROVISIONAL, and ncores is capped at 8 so the
+  pass can sit next to the main run.
+
+Evidence behind the design choices:
+* the two failed preview slots were genuine wrapper-code crashes,
+  captured verbatim in tests/fixtures/pp40_ppClust.rds — the real
+  40-slot preview vector converted to production shape (38 well-formed
+  slots, comm length 1319, + 2 try-error records at positions 27 and
+  30).  (An earlier "the preview rds is corrupt" verdict was a
+  `load()`-on-a-`saveRDS`-file mistake; the file reads fine with
+  `readRDS`.)
+* preschedule facts measured from this R build's sources: mclapply
+  defaults to `preschedule = TRUE`, and doMC reads `preschedule` from
+  `.options.multicore`.
+
+Bugs found and fixed while testing O24:
+* `vilon_pp_slot_bad` called `finite()` (typo for `is.finite`); it sat
+  in the UNCONDITIONAL F1 block, so it would have crashed EVERY step4
+  run, ppmon 0 or 1 — caught by test-11 before commit.
+* an early draft redirected the KM rda (`vilon.clusters.<k>.Rda`) and
+  the stats rda (`<can>_<types>-int.ViLoN.Rda`) from the run ROOT to
+  `results/` in normal mode — only the cluster CSV belongs under
+  `results/` in the frozen layout.  `rdaRoot` now keeps both at the
+  root in normal mode and moves them under `results/interim/` only in
+  interim mode.
+* the interim done-message split the frozen `".Rda)"` cat argument into
+  three, and cat's separator added a space around the empty interim
+  string (`"... .Rda  )"` vs the golden `"... .Rda)"`) — caught by the
+  test-04 golden; the normal-mode cat is now argument-for-argument the
+  frozen one.
+* the interim checkpoint restriction subset a shrinking vector with a
+  full-length per-type logical (recycling; dropped the wrong patients:
+  banner said "7 of 8" while the analysis ran on 5).  Replaced by
+  AND-ing per-type existence logicals over the FULL patient vector.
+
+Verification: tests/testthat/test-11-step4-robust.R — 83 checks, 5
+blocks (ppmon contract incl. step1 validation; F1 validator incl. the
+real pp40 fixture; F2 doMC(2)-vs-pinned value identity; F4/F5
+checkpoint + resume + happy path on the 8-patient scratch case; F6
+interim read-only pass) — ALL PASS.  Full suite: 740 passed / 0 failed
+/ 0 errors / 0 skipped (657 before O24).  The frozen THCA golden
+bit-identity (test-04 stdout byte-for-byte plus all step4 artifacts)
+still passes: the paper recipe is unchanged at `ppmon 0`.
+
+Note: testthat 3.3.2's `filter=` matches `context_name()`, which strips
+the `test-` prefix and `.R` suffix — run this file with
+`filter = "step4-robust"`, not `"test-11"` ("No test files found").

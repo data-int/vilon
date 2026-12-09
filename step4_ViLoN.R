@@ -32,6 +32,24 @@
 ##   the survival analysis is then restricted to the clustered patients
 ##   with usable survival data, and an explicit NOTE is printed).
 ##
+##   ppmon (config, default 0 = the frozen behavior): 1 prints a
+##   start/done line per patient (live with stdbuf -o0 -e0) and writes a
+##   per-patient checkpoint as each patient completes (results/
+##   ppClust_<type>/<stem>.pp.rds).  A later run reuses the valid
+##   checkpoints instead of recomputing (resume: a dead worker or a crash
+##   loses only the in-flight patients; a clinical-data-only change
+##   re-runs only the survival tail).  The per-patient loop also dispatches
+##   dynamically (a freed core takes the next pending patient; the
+##   per-patient results are scheduling-independent, so only the wall time
+##   changes).  Dead worker slots are dropped with a NOTE instead of
+##   poisoning the VI stage.
+##
+##   VILON_STEP4_INTERIM=1 (requires ppmon 1): READ-ONLY interim analysis
+##   on the completed checkpoints -- stages 2-3 (VI, patient-patient SBM,
+##   coxphf) on the finished subset, every output under results/interim/
+##   with an INTERIM stats label.  It computes no per-patient work, caps
+##   the worker count at 8, and can run alongside the main run.
+##
 ##   The code root is located via VILON_ROOT or the CWD, see
 ##   vilon_common.R.
 ##########################
@@ -131,6 +149,13 @@ if (hasClinical) {
     samClinical <- colnames(Data[[paste0(dataTypes[1], "T")]])
 }
 
+## -- O24: per-patient monitoring (progress + checkpoints + resume) --
+ppmon <- vilon_check_choice("ppmon", cfgTable$ppmon, c("0", "1")) == "1"
+interim <- nzchar(Sys.getenv("VILON_STEP4_INTERIM"))
+if (interim && !ppmon)
+    stop("VILON_STEP4_INTERIM requires config key ppmon 1 (per-patient ",
+         "checkpoints); configure the main run with ppmon 1")
+
 ## -- bpg discovery by EXACT constructed name --
 ## The frozen versions greped the patient ID into the file list and then
 ## parsed the ID back out of the file name (O7: wrong for any ID with
@@ -142,7 +167,16 @@ netDir <- "./bpgs/"
 ## leading-dot component as a DIRECTORY name ("bpgs/stem/.bpg")
 netSuffix <- ".bpg" ## the stems below already end in .prior01
 results <- "./results"
-dir.create(results, recursive = TRUE, showWarnings = FALSE)
+## O24 (interim mode): all outputs go to a provisional subdirectory so an
+## interim pass can never clobber the final artifacts of the complete run
+resDir <- if (interim) paste0(results, "/interim") else results
+dir.create(resDir, recursive = TRUE, showWarnings = FALSE)
+## The FROZEN step4 writes the KM rda (vilon.clusters.<k>.Rda) and the
+## stats rda (<can>_<types>-int.ViLoN.Rda) to the run ROOT (only the
+## cluster CSV lives under results/).  rdaRoot keeps those frozen root
+## locations in normal mode and moves them under results/interim/ only in
+## interim mode -- a non-interim run must stay byte-layout-identical.
+rdaRoot <- if (interim) resDir else "."
 
 methodOf <- function(type)
     ifelse(dataTypesVoom[[type]] == 1, "limmaTMMVoom", "scaleLimma")
@@ -154,7 +188,36 @@ clustfor <- vilon_check_choice("clustfor", cfgTable$clustfor,
                                c("clinical", "full"))
 pats <- if (clustfor == "full")
     colnames(Data[[paste0(dataTypes[1], "T")]]) else samClinical
+nPatientsTotal <- length(pats) ## O24: the pre-filter network size
+## O24 (interim mode): the network is the set of patients with COMPLETED
+## per-patient checkpoints; the per-patient stage below is then read-only
+## (no compute, so the interim pass can run alongside the main run on a
+## few cores).  Full checkpoint validity (bpg bytes + explore range) is
+## re-checked per patient in the per-type loop below.
+if (interim) {
+    ## the finished subset = patients with a checkpoint in EVERY type.
+    ## AND the per-type existence logicals over the FULL pats (each
+    ## aligned to pats); sequentially subsetting a shrinking vector with
+    ## a full-length logical would recycle and drop the wrong patients.
+    ckptOK <- rep(TRUE, length(pats))
+    for (d in 1:length(dataTypes)) {
+        ckptDir_d <- paste0(results, "/ppClust_", dataTypes[d])
+        if (!dir.exists(ckptDir_d))
+            stop("VILON_STEP4_INTERIM: no checkpoint directory ", ckptDir_d,
+                 " (run the main step4 with ppmon 1 first)")
+        stems_d <- paste0(can, ".", dataTypes[d], ".", methodOf(dataTypes[d]),
+                          ".", pats, ".prior01")
+        ckptOK <- ckptOK & file.exists(file.path(ckptDir_d,
+                                                 paste0(stems_d, ".pp.rds")))
+    }
+    if (!any(ckptOK))
+        stop("VILON_STEP4_INTERIM: no completed per-patient checkpoints yet")
+    cat(sprintf("INTERIM ANALYSIS: %d of %d patients have completed per-patient checkpoints; ALL outputs are PROVISIONAL (%s/, INTERIM stats label)\n",
+                sum(ckptOK), nPatientsTotal, resDir))
+    pats <- pats[ckptOK]
+}
 allData <- list()
+patsByType <- list()
 for (d in seq_along(dataTypes)) {
     type <- dataTypes[d]
     stems <- paste0(can, ".", type, ".", methodOf(type), ".", pats,
@@ -166,6 +229,7 @@ for (d in seq_along(dataTypes)) {
         stop("No bpgs of type '", type, "' for any patient in ", netDir,
              " (run step3 first)")
     allData[[d]] <- stems
+    patsByType[[d]] <- pats ## O24: this type's patients, in slot order
 }
 names(allData) <- dataTypes
 nPatients <- length(pats) ## O8: fullSize is this common-patient count
@@ -231,6 +295,9 @@ library(doMC)
 ncores <- suppressWarnings(as.numeric(cfgTable[["cores"]]))
 if (length(ncores) != 1 || is.na(ncores) || ncores < 1)
     stop("meta cfgTable has no usable 'cores' value.")
+## O24 (interim mode): the interim pass does no per-patient work; cap the
+## worker count so it does not fight the main run for cores
+if (interim) ncores <- min(ncores, 8)
 registerDoMC(ncores)
 cat("Using", ncores, "cores\n")
 
@@ -271,15 +338,73 @@ for (d in 1:length(dataTypes)) {
 
     # select data type
     data <- allData[[d]]
+    patD <- patsByType[[d]] ## O24: this type's patients, in slot order
+
+    ## O24 (F4/F5): per-patient checkpoints (ppmon only).  A checkpoint
+    ## is valid while the bpg bytes (md5) and the explore range are
+    ## unchanged: a patient's BM_gaussian result depends only on its bpg
+    ## matrix (it consumes no R RNG stream -- measured on the frozen THCA
+    ## bpg, two full sweeps bit-identical), so a valid checkpoint is
+    ## bit-identical to a recompute.  A corrupt/incomplete checkpoint
+    ## file (e.g. a worker killed mid saveRDS) fails the read and is
+    ## treated as absent.
+    ckptDir <- paste0(results, "/ppClust_", dataTypes[d])
+    bpgmd5 <- vapply(data, function(s)
+        as.character(tools::md5sum(paste0(netDir, s, netSuffix))), character(1))
+    resumedSlots <- list(); resumedIdx <- integer(0)
+    if (ppmon) {
+        if (!interim) dir.create(ckptDir, recursive = TRUE, showWarnings = FALSE)
+        for (i in 1:length(data)) {
+            cf <- file.path(ckptDir, paste0(data[i], ".pp.rds"))
+            ok <- FALSE
+            if (file.exists(cf)) {
+                ok <- tryCatch({
+                    z <- readRDS(cf)
+                    identical(z$p1, patD[i]) &&
+                        identical(z$bpgmd5, bpgmd5[i]) &&
+                        identical(z$ppexplore, c(minC, maxC)) &&
+                        !vilon_pp_slot_bad(stats::setNames(list(z$comm),
+                                                            patD[i]), ncolBpg)
+                }, error = function(e) FALSE)
+            }
+            if (ok) {
+                resumedIdx <- c(resumedIdx, i)
+                resumedSlots <- c(resumedSlots,
+                                  list(stats::setNames(list(z$comm), patD[i])))
+            }
+        }
+        cat(sprintf("STEP4 pp resume (%s): %d of %d slots from checkpoints\n",
+                    dataTypes[d], length(resumedIdx), length(data)))
+    }
+
+    ## O24: only the patients without a valid checkpoint need computing
+    toDo <- setdiff(1:length(data), resumedIdx)
+    if (interim && length(toDo) > 0)
+        stop("VILON_STEP4_INTERIM: ", length(toDo), " checkpoint(s) of type '",
+             dataTypes[d], "' are corrupt or stale (bpg bytes or explore ",
+             "range changed); delete them or let the main run recompute: ",
+             paste(patD[toDo], collapse = " "))
+
+    computed <- list()
+    if (length(toDo) > 0) {
 
     # initiate the per-iteration accumulator; the body re-initializes it
     # on every iteration (O18), this only provides the initial value
     ppList <- list()
 
     # set the number of patients that need internal clustering
-    iterations <- 1:(length(data))
+    iterations <- toDo
 
-    ppClust[[d]] <- foreach(i=iterations) %dopar% {
+    ## O24 (F2): preschedule=FALSE -> DYNAMIC dispatch (a freed core takes
+    ## the next pending patient instead of a static round-robin share:
+    ## with a heavy-tailed per-patient cost, the static mode pins the wall
+    ## to the core that drew several slow patients).  The per-patient
+    ## results are scheduling-independent (BM_gaussian consumes no R RNG
+    ## stream -- measured), so only the wall time changes; the sequential
+    ## backend (the pinned tests) ignores the option.  foreach 1.5.2
+    ## collects it as .options.multicore -> mclapply(mc.preschedule=...).
+    computed <- foreach(i=iterations,
+                        .options.multicore = list(preschedule = FALSE)) %dopar% {
 
         # O18: re-initialize on EVERY iteration. Under a sequential backend
         # (foreach >= 1.5.x provides registerDoSEQ, whose body evaluates in
@@ -295,7 +420,11 @@ for (d in 1:length(dataTypes)) {
 
         ### first patient ###
         file <- data[i]
-        p1 <- pats[i] # id of a patient (explicit; no file-name parsing)
+        p1 <- patD[i] # id of a patient (explicit; no file-name parsing)
+        if (ppmon) {
+            t0 <- Sys.time()
+            cat(sprintf("STEP4 pp %s: start %s\n", p1, format(Sys.time())))
+        }
 
         # create an adjacency matrix from patient's bipartite graph
         dat1 <- as.matrix(read.table(paste0(netDir, "/", file, netSuffix), sep="\t", head=F, fill=TRUE, stringsAsFactors=FALSE))
@@ -327,10 +456,70 @@ for (d in 1:length(dataTypes)) {
         # save results into a patient-patient network
         ppList[[p1]] <- comm
 
+        ## O24 (F4/F3): checkpoint + done line (ppmon only).  The
+        ## checkpoint is written BEFORE the done line, so a crash in
+        ## between still leaves a valid checkpoint for the resume of the
+        ## next run.  Under doMC (silent=FALSE, the default) the task
+        ## stdout reaches the launch log; live with stdbuf -o0 -e0.
+        if (ppmon) {
+            saveRDS(list(p1 = p1, comm = comm, ksel = selOpt,
+                         nKexplored = length(res1$ICL),
+                         ICLbest = res1$ICL[selOpt],
+                         bpgmd5 = bpgmd5[i], ppexplore = c(minC, maxC)),
+                    file = file.path(ckptDir, paste0(data[i], ".pp.rds")))
+            cat(sprintf("STEP4 pp %s: done ksel=%d nKexplored=%d ICLbest=%.2f elapsed=%ds %s\n",
+                        p1, selOpt, length(res1$ICL), res1$ICL[selOpt],
+                        as.integer(difftime(Sys.time(), t0, units = "secs")),
+                        format(Sys.time())))
+        }
+
         # make the result final - necessary because of the parallel runs
         ppList <- ppList
 
     }
+    }
+
+    ## O24: reassemble the slot list in original patient order (resumed +
+    ## freshly computed).  ppClust[[d]] keeps its frozen shape: a list of
+    ## 1-element lists named by patient id, in patient order.
+    slots <- vector("list", length(data))
+    slots[resumedIdx] <- resumedSlots
+    if (length(toDo) > 0) slots[toDo] <- computed
+    ppClust[[d]] <- slots
+}
+
+## O24 (F1): tolerate dead per-patient worker slots.  A worker killed
+## mid-task (signal / OS / C-level crash) leaves its foreach slot a
+## try-error ("fatal error in wrapper code" -- the mclapply wrapper marker
+## for an abnormally-dead child, which taints the core's whole scheduled
+## share) or NULL (SIGKILL before result delivery); either would poison
+## the VI comparison below (compare() called on a string) and abort the
+## run after hours of compute with all outputs still unwritten -- the
+## exact failure of the 40-patient preview run (2 SIGINTed slots; the real
+## slot shapes are tests/fixtures/pp40_ppClust.rds).  Drop the affected
+## patients with a NOTE, keep the raw slots for post-mortem, and shrink
+## pats/nPatients/fitPats so the VI normalization (1/log(nPatients)), the
+## k clamp and stats$fullSize describe the network that actually exists.
+## The happy path (no dead workers) prints and writes nothing.
+badIdsAll <- character(0)
+for (d in 1:length(dataTypes)) {
+    f <- vilon_pp_slots_filter(ppClust[[d]], patsByType[[d]], ncolBpg)
+    if (length(f$badIds) > 0) {
+        saveRDS(ppClust[[d]], file = paste0(results, "/step4_ppClust_",
+                                            dataTypes[d], ".raw.rds"))
+        cat("NOTE: ", length(f$badIds), " per-patient slot(s) of type '",
+            dataTypes[d], "' lost to dead worker(s); dropped from the ",
+            "network: ", paste(f$badIds, collapse = " "), " (raw slots in ",
+            "results/step4_ppClust_", dataTypes[d], ".raw.rds)\n", sep = "")
+        ppClust[[d]] <- f$slots
+        badIdsAll <- c(badIdsAll, f$badIds)
+    }
+}
+if (length(badIdsAll) > 0) {
+    pats <- setdiff(pats, badIdsAll)
+    nPatients <- length(pats)
+    if (clustfor == "full" && hasClinical)
+        fitPats <- intersect(pats, rownames(clinical))
 }
 
 ### --- Comparing clustered patients with each other --- ###
@@ -522,7 +711,7 @@ for (cn in cns) {
         dat <- dat[!is.na(dat$status), ]
 
         ## save clustered clinical data for KM curves in step5
-        save(dat, file=paste0("./vilon.clusters.", cn, ".Rda"))
+        save(dat, file=file.path(rdaRoot, paste0("vilon.clusters.", cn, ".Rda")))
 
         ## zero-event (or single-patient) cohorts cannot fit a cox model;
         ## store an explicit try-error slot instead of relying on try()
@@ -537,7 +726,7 @@ for (cn in cns) {
         fits[['int']][[cn]][[2]] <- table(dat$intF)
     }
 
-    write.table(clustering, file=paste0(results, "/integrated_stratification_ViLoN.", cn, ".clusters.csv"), sep=",", dec=".", quote=T)
+    write.table(clustering, file=paste0(resDir, "/integrated_stratification_ViLoN.", cn, ".clusters.csv"), sep=",", dec=".", quote=T)
 }
 
 if (hasClinical && length(fitPats) > 0) {
@@ -623,12 +812,25 @@ if (hasClinical && length(fitPats) > 0) {
     met <- 'ViLoN'
     stats$meth <- rep(met, nrow(stats))
     stats$met <- rep(met, nrow(stats)) # O5: step5 reads d$met
+    ## O24 (interim): an explicit "not the final result" label in the
+    ## stats table itself (0-row-safe, as the fullSize line above)
+    if (interim)
+        stats$runStatus <- rep(paste0("INTERIM: provisional on ", nPatients,
+                                      " of ", nPatientsTotal, " patients"),
+                               nrow(stats))
 
     dTypes <- paste(dataInt, collapse = ".")
     rdaNam <- paste0(can, "_", dTypes, "-int.", met)
-    save(stats, file=paste0(rdaNam, ".Rda"))
-    cat("Step 4 - ViLoN stratification - done (", nrow(stats),
-        "model row(s) in ", rdaNam, ".Rda)\n")
+    save(stats, file=file.path(rdaRoot, paste0(rdaNam, ".Rda")))
+    if (interim)
+        cat("Step 4 - ViLoN stratification - done (", nrow(stats),
+            "model row(s) in ", file.path(resDir, rdaNam),
+            ".Rda) [INTERIM: provisional]\n")
+    else
+        ## byte-identical to the FROZEN cat (single ".Rda)" argument --
+        ## cat's separator is part of the golden stdout)
+        cat("Step 4 - ViLoN stratification - done (", nrow(stats),
+            "model row(s) in ", rdaNam, ".Rda)\n")
 } else if (hasClinical) {
     cat("Step 4 - ViLoN stratification - done (no clustered patient has ",
         "usable survival data: cluster CSVs only, no stats table)\n")
