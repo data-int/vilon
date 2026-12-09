@@ -104,19 +104,28 @@ for (i in seq_along(files)) {
     f <- file.path(inroot, files[i])
     if (isClinical[i]) {
         cat("Reading clinical survival data from", files[i], "\n")
-        d <- tryCatch(
-            vilon_promote_rownames(read.csv(f, stringsAsFactors = FALSE,
-                                            check.names = FALSE)),
+        raw <- tryCatch(
+            read.csv(f, stringsAsFactors = FALSE, check.names = FALSE),
             error = function(e)
                 stop("Error reading ", files[i], ": ", conditionMessage(e)))
+        d <- vilon_promote_rownames(raw)
+        ## the leading sample-ID column (empty first header cell) is
+        ## MANDATORY: step4 aligns clinical rows to data columns by ROW
+        ## NAMES, so a file that keeps default rownames (e.g. a 'sample'
+        ## column without a leading ID column, or an ID column with
+        ## blanks/duplicates) would slip through here and fail downstream
+        ## with a misleading "no clinical row matches" error (O23)
+        if (ncol(d) == ncol(raw))
+            stop("Clinical CSV ", files[i],
+                 " has no usable leading sample-ID column: the first column",
+                 " must carry the sample IDs with an empty header cell (no",
+                 " blanks or duplicates). A 'sample' column alone is not",
+                 " sufficient -- step4 aligns clinical rows to data columns",
+                 " by row names.")
         ## the clinical file must carry a 'sample' column (web-server
         ## output keeps it); synthesize from the leading ID column if absent
-        if (!"sample" %in% colnames(d)) {
-            if (identical(rownames(d), as.character(seq_len(nrow(d)))))
-                stop("Clinical CSV ", files[i],
-                     " has neither a 'sample' column nor a leading ID column.")
+        if (!"sample" %in% colnames(d))
             d$sample <- rownames(d)
-        }
         ## CSVs have no missing-value marker: empty cells come back as "".
         ## Normalize them to NA in character columns (numeric columns are
         ## already parsed to NA by type.convert) so downstream steps see

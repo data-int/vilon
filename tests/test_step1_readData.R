@@ -116,8 +116,8 @@ ok(identical(as.integer(me$dataTypesVoom), c(0L, 0L, 1L)) &&
    identical(names(me$dataTypesVoom), c("cnvsnp", "meth", "rnaseq")),
    "dataTypesVoom marks rnaseq")
 ok(nrow(me$cfgTable) == 1 &&
-   length(names(me$cfgTable)) == 13 && "clinical" %in% names(me$cfgTable),
-   "cfgTable is a 1-row frame with the 12 keys + clinical")
+   length(names(me$cfgTable)) == 17 && "clinical" %in% names(me$cfgTable),
+   "cfgTable is a 1-row frame with the 16 keys + clinical")
 ok(identical(as.character(me$cfgTable$kmax), "9") &&
    identical(as.character(me$cfgTable$snf.K), "20"),
    "defaults apply when config.txt is absent")
@@ -205,6 +205,21 @@ r <- run_step1(inE5)
 ok(r$status != 0 && any(grepl("config key 'cores' must be a positive",
                               r$out)),
    "non-numeric cores -> fail fast")
+
+## O23: a clinical CSV with a 'sample' column but NO leading ID column
+## (named first header cell) used to be accepted with default rownames
+## "1..N", which then failed in step4's align_clinical with a misleading
+## "no clinical row matches" error; step1 must now reject it up front
+inE6 <- file.path(base, "e6")
+mk_inputs(inE6, types = "cnvsnp", clinical = FALSE)
+clE6 <- as.data.frame(fx$clinicalData, stringsAsFactors = FALSE)
+## row.names=FALSE is the POINT: the first (named) column is 'sample',
+## there is no leading ID column with an empty header cell
+write.csv(data.frame(sample = rownames(clE6), clE6, check.names = FALSE),
+          file.path(inE6, "THCA.clinical.csv"), row.names = FALSE)
+r <- run_step1(inE6)
+ok(r$status != 0 && any(grepl("no usable leading sample-ID column", r$out)),
+   "clinical with 'sample' column but no leading ID column -> error")
 
 cat(if (fails == 0) "\nALL PASS\n" else
     sprintf("\n%d FAILURE(S)\n", fails))

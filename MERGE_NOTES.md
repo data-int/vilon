@@ -1529,3 +1529,53 @@ Harness fixes found while wiring the tests:
 
 Suite: 593 → 657 (all pass; the step4 golden byte-identity tests
 confirm the default mode is unchanged).
+
+## O23 (2026-12-09): step1 rejects a clinical CSV whose leading
+## sample-ID column is not promotable to row names (silently-default
+## rownames no longer accepted)
+
+The epu25 pilot run (200 ESCC patients, HUMAnN relative abundances)
+surfaced a step1 validation gap: a clinical CSV that carries a
+`sample` column but has NO leading ID column (first header cell named
+`sample`, not empty) passed step1 with default row names `"1".."50"`.
+step1's old check only rejected a clinical file when the `sample`
+column was *absent* (`"has neither a 'sample' column nor a leading ID
+column"`); with a `sample` column present, a non-promotable leading
+column fell through silently.  step4's `align_clinical` (step4_ViLoN.R:68
+and the step4_SNF.R copy) matches clinical rows to data columns by
+ROW NAMES — default row names match nothing, and the run died at
+startup with the misleading "No clinical row matches any data column."
+The 657-test suite never caught the gap: every test fixture (and the
+frozen web-server output) uses the documented layout — an empty first
+header cell with the sample IDs, plus the `sample` column.
+
+The documented contract (step1 header) already required the leading
+ID column; O23 makes step1 enforce it instead of trusting the file:
+
+* step1: read the clinical CSV into `raw`, promote via
+  `vilon_promote_rownames`, and require that promotion actually
+  happened: `ncol(d) == ncol(raw)` → hard stop
+  "no usable leading sample-ID column ... A 'sample' column alone is
+  not sufficient -- step4 aligns clinical rows to data columns by row
+  names."  The condition is promotion-invariance, so it can never
+  false-positive: `vilon_promote_rownames` (vilon_common.R:152)
+  promotes exactly when the first column is named `""`/`X`, character,
+  NA-free and duplicate-free — those inputs promote and pass.  The
+  old synthesized-`sample`-column branch is kept for the conforming
+  no-`sample`-column case.
+* tests/test_step1_readData.R: new `inE6` failure-mode block — a
+  clinical CSV written with `write.csv(..., row.names = FALSE)`
+  (first column literally named `sample`, the exact layout that broke
+  the epu25 run) must make step1 stop with the new message.  (With the
+  default `row.names = TRUE`, the leading column reads back as a
+  legitimate character ID column and step1 must accept it — the test
+  deliberately avoids that shape.)
+
+Verification: the standalone step1 test file is ALL PASS (32 checks,
+incl. the new one); re-running step1 on the corrected epu25 pilot
+input reproduces BOTH rdas byte-identically (md5 of
+humannrelab.T.comPatients.escc.rda and meta.T.comPatients.escc.rda
+unchanged) — i.e. the new validation is accept-invariant for
+conforming files.  The full testthat suite re-run is tracked in the
+run log.  No step2/step3 artifacts were affected (the data matrix was
+proved cell-identical before and after the step1 re-run).
