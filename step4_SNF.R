@@ -146,6 +146,23 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
                         ## (step4_ViLoN keeps its own, correct, frozen
                         ## filters.)
         clinical <- clinical[!is.na(clinical$time), ]
+        ## O26c (2026-12-10, epu25p389): a time=0 DEATH is infeasible for
+        ## the Firth fit -- an event at the minimum time makes coxphf's
+        ## penalized-likelihood update diverge ("NA/NaN/Inf in foreign
+        ## function call"), aborting every k model, so the stage would
+        ## end with zero stats rows (reproduced on epu25p389: the 2 t=0
+        ## deaths make all 8 fits fail in 0.0 s; the same fit keeping
+        ## the t=0 CENSORED patient works).  O13 deliberately keeps
+        ## time=0 censored patients, and they stay here -- only the
+        ## infeasible t=0 deaths are excluded from the fit set (the
+        ## network and the cluster CSVs are untouched; ViLoN and LRA
+        ## already drop time=0 via their own frozen filters).
+        t0dead <- clinical$time == 0 & !is.na(clinical$censor) & clinical$censor == 1
+        if (any(t0dead))
+            cat("NOTE: SNF survival fit set excludes", sum(t0dead),
+                "time=0 death(s) (infeasible for the Firth fit):",
+                paste(clinical$sample[t0dead], collapse = ", "), "(O26c)\n")
+        clinical <- clinical[!t0dead, ]
         rownames(clinical) <- clinical$sample
     }
 
@@ -204,7 +221,59 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
     ## fuse all the graphs; then the overall matrix is computed by
     ## similarity network fusion (O10: K clamped to n-1 so that
     ## affinityMatrix's K+1 <= n holds)
-    W <- SNF(distData, min(K, nPatients - 1), T)
+    if (length(distData) > 1) {
+        W <- SNF(distData, min(K, nPatients - 1), T)
+    } else {
+        ## O26 (2026-12-10, epu25p389): a SINGLE data type. SNFtool::SNF
+        ## is undefined for one view: its fusion loop sums the OTHER
+        ## views' matrices and divides by (LW - 1) = 0, so the "fused"
+        ## matrix is 0/0 = NaN everywhere off the diagonal (reproduced:
+        ## 389x389, 150932 = 389x388 NaNs, only the 0.5 diagonal finite;
+        ## the NaN row sums then make spectralClustering's eigen() abort
+        ## with "infinite or missing values in 'x'").  No multi-type
+        ## output changes: this branch is taken only for LW == 1, which
+        ## never ran before (every frozen cohort has >= 2 types).
+        ## (t = 0 is no relief: the loop is `for (i in 1:t)` and
+        ## 1:0 == c(1, 0) in R, so the division runs anyway.)
+        ## The single-view network is the package's own per-view
+        ## pipeline applied to the one view -- the exact steps SNF()
+        ## performs on each view before the fusion iteration: row
+        ## normalization (off-diagonal row sums scaled to 1/2, zero
+        ## rows guarded to 1, diagonal set to 0.5), symmetrization,
+        ## then the K-NN dominateset (keep the K largest entries per
+        ## row, re-normalize the rows to sum 1), followed by the
+        ## symmetrization the package applies to its final output.
+        ## Only the view-mixing fusion is skipped, since it is
+        ## undefined for one view.
+        snfViewNorm <- function(X) {  # SNFtool::SNF's internal normalize
+            row.sum.mdiag <- rowSums(X) - diag(X)
+            row.sum.mdiag[row.sum.mdiag == 0] <- 1
+            X <- X / (2 * row.sum.mdiag)
+            diag(X) <- 0.5
+            X
+        }
+        snfDominateset <- function(xx, KK) {  # SNFtool::.dominateset
+            zero <- function(x) {
+                s <- sort(x, index.return = TRUE)
+                x[s$ix[1:(length(x) - KK)]] <- 0
+                x
+            }
+            A <- matrix(0, nrow(xx), ncol(xx))
+            for (i in seq_len(nrow(xx)))
+                A[i, ] <- zero(xx[i, ])
+            A / rowSums(A)
+        }
+        W <- snfViewNorm(distData[[1]])
+        W <- (W + t(W)) / 2
+        W <- snfDominateset(W, min(K, nPatients - 1))
+        W <- (W + t(W)) / 2
+        cat("NOTE: single data type ('", paste(dataTypes, collapse = "."),
+            "'): SNF fusion needs >= 2 views (SNFtool::SNF divides by the ",
+            "number of other views); using the view's own K-NN similarity ",
+            "graph, processed by SNF's own per-view pipeline (row ",
+            "normalization + symmetrization + dominateset) (O26)\n",
+            sep = "")
+    }
 
     ### --- survival analysis --- ###
     library("survival")

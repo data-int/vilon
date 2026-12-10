@@ -217,9 +217,21 @@ if (vilon_check_choice("lra", cfgTable$lra, c("lra", "none")) != "lra") {
     cns <- if (kmin <= topC) kmin:topC else integer(0)
 
     ## run LRAcluster
-    types <- c("rnaseq" = "poisson", "meth" = "gaussian",
-               "cnvsnp" = "gaussian")
-    types <- unname(types[dataTypes])
+    ## O26 (2026-12-10, epu25p389): the preprocess above already fixes
+    ## the view contract -- rnaseq goes through TMM/voom (poisson view),
+    ## EVERY other type is z-score scaled (gaussian view).  The frozen
+    ## map only named rnaseq/meth/cnvsnp, so any other type name (e.g.
+    ## humannrelab, the first single-type cohort to reach this stage)
+    ## fell to NA and LRAcluster() stopped with "unknown type NA".
+    ## Derive the view from the same rule as the preprocess (identical
+    ## for the frozen trio: rnaseq -> poisson, meth/cnvsnp -> gaussian).
+    types <- ifelse(dataTypes == "rnaseq", "poisson", "gaussian")
+    if (!all(dataTypes %in% c("rnaseq", "meth", "cnvsnp")))
+        cat("NOTE: LRAcluster view for type(s) '",
+            paste(setdiff(dataTypes, c("rnaseq", "meth", "cnvsnp")),
+                  collapse = ","), "' = gaussian (the non-rnaseq ",
+            "preprocess rule; the frozen map only named rnaseq/meth/",
+            "cnvsnp, O26)\n", sep = "")
     ## deterministic: LRAcluster()'s iterations consume RNG (runif jitter
     ## in LRAcluster.func.R), so without a seed the latent coordinates
     ## differ between fresh R processes.  Same seed as step4_ViLoN /

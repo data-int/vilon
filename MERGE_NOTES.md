@@ -1687,3 +1687,218 @@ still passes: the paper recipe is unchanged at `ppmon 0`.
 Note: testthat 3.3.2's `filter=` matches `context_name()`, which strips
 the `test-` prefix and `.R` suffix — run this file with
 `filter = "step4-robust"`, not `"test-11"` ("No test files found").
+
+## O25 (2026-12-10): step4 tolerates degenerate per-patient bpgs —
+## the epu25p389 task-146 incident (blockmodels get1index crash)
+
+The 389-patient epu25p389 overnight run (clustfor=full, cap 31, ppmon 1,
+80 cores, launched 2026-12-09 21:35) FAILED its per-patient stage at
+05:20:09 — after all 388 of the other 389 patients had finished — with
+every post-loop output unwritten:
+
+```
+Error in { :
+  task 146 failed - "attempt to select less than one element in get1index"
+Calls: %dopar% -> <Anonymous>
+Execution halted
+```
+
+Root cause (fully confirmed, reproduced single-threaded on the patient's
+own bpg): patient 146 (TXHQ11A0163) is an extreme low-magnitude DE
+sample (nonzero bpg values 6.1e-07..5.1e-03 vs 1.0e-05..8.6e-02 in a
+control; identical sparsity: 206 components, sizes 1091/6/6/4/3). The
+frozen transform `dat1 <- plogis(dat1)` — plogis is the logistic CDF
+(expit), NOT the logit (qlogis); the old "logit transform" comment in
+step4 was wrong — maps tiny positive edges to 0.5 + x/4 and absent
+edges (0) to exactly 0.5. For patient 146, ALL 1.74M off-diagonal
+weights therefore fall within ~1.8e-5 of 0.5, leaving BM_gaussian a
+1319x1319 adjacency constant to 5 digits. blockmodels 1.1.5 throws the
+internal index error above in <1 s at EVERY k (probes k=2,4,8,16,31 and
+the full 2:31 explore all fail instantly, all-NA ICL never even
+returned). Two distinct paths reach the same `get1index` message: (a)
+the internal throw inside BM_gaussian (what happened), and (b) a
+non-error degenerate return with an all-NA ICL — `which.max` of
+all-NA is `integer(0)`, and `x[[0]]` is exactly that message.
+
+Why the run aborted instead of dropping the patient: the error is an
+in-TASK-BODY R error. doMC re-raises task errors only at foreach
+collection end, so the whole `foreach` aborted at the 388th done and
+F1 (the O24 dead-worker filter) never got to run — F1 handles SLOT
+shapes (try-error / NULL) after collection, not in-task R failures.
+This also explains the 7-hour "silent" window: the worker died within
+seconds of its 21:59:19 start; the error sat in the foreach queue until
+the last other patient finished at 05:20:09.
+
+Fix (the designed tolerance path, no algorithmic fallback):
+* `vilon_pp_bm_selopt(res1)` (vilon_common.R): returns the ICL-best
+  selection index, or 0 when the result is unusable (NULL result, NULL
+  or all-NA ICL, memberships NULL/shorter than the selection, or a NULL
+  `Z` at the selected k).
+* the per-patient task body wraps `BM_gaussian` + `estimate()` in
+  `tryCatch`, calls the selector, and on 0 prints
+  `STEP4 pp <pat>: BAD-SLOT (<reason>)` (the blockmodels message, or
+  the degenerate-ICL shape) and leaves the slot EMPTY — no `ppList`
+  entry, no checkpoint.  The slot reassembly then yields a NULL slot
+  (the dead-worker shape), so the existing F1 filter drops the patient
+  with a NOTE and a raw dump (`results/step4_ppClust_<type>.raw.rds`)
+  exactly like a dead worker.  The F1 NOTE wording now covers both
+  bad-slot sources.
+* the cohort-level `BM_gaussian` on the patient-patient network (fixed
+  `selOpt = cn`, no `which.max` hazard) is untouched: if the COHORT
+  network were degenerate, failing loudly is the right behavior.
+* happy path: identical calls in identical order, no extra RNG,
+  byte-identical checkpoints (the F5 invariants are unchanged).
+
+Consequences for epu25p389: the ViLoN network is 388 patients (patient
+146 dropped with NOTE + raw dump); patient 146 has no clinical row, so
+the survival analysis (fit set 305 of 389, 156 events) is unaffected.
+Recompute after resume costs seconds, not hours — the failure is
+deterministic (frozen seed/BLAS/bpg bytes) and fails fast.  The resume
+completed via chain_resume.sh (step4 F5: 388 checkpoints instant).
+
+Evidence: /tmp/opencode/epu25p389/step4.log (388 done lines + the
+verbatim error block); bpg md5 a7cc244b7945451f721663e8cf4277ef
+(vs control 0ee88b2f...); repro146.R/repro146.log (single-threaded
+probes on the patient's own bpg); the integration test below
+reproduces the exact error on the toy.
+
+Verification: tests/testthat/test-11-step4-robust.R gains (f) O25 —
+unit checks of `vilon_pp_bm_selopt` over healthy/degenerate result
+shapes, and an integration run where one patient's bpgs (all 3 types)
+are scaled x1e-4, which deterministically triggers the exact get1index
+error in the pinned sequential backend: the run COMPLETES (no abort),
+21 of 24 slots done + 3 BAD-SLOT lines quoting the error, an F1 NOTE
+per type naming the patient, raw dumps, a 7-patient network (k clamped
+2:6), and an identical resume (7 good slots from checkpoints, the
+degenerate patient failing the same way).  Full suite: 772 passed /
+0 failed / 0 errors / 0 warnings / 0 skipped (740 before O25).
+
+## O26 (2026-12-10): single-data-type cohorts — SNF's undefined one-view
+## fusion (SNFtool::SNF divides by LW-1) and LRA's NA type dispatch
+
+The chain resume after O25 (step4 ViLoN completed in 32 s: 388 slots
+resumed from checkpoints, patient TXHQ11A0163 recomputed in 1 s and
+dropped via the O25 BAD-SLOT/F1 path, 388-patient network, 8 model
+rows) then FAILED the SNF stage 17 s in:
+
+```
+Error in eigen(NL) : infinite or missing values in 'x'
+Calls: spectralClustering -> eigen
+Execution halted
+```
+
+Root cause (reproduced, patient-independent): SNFtool::SNF is UNDEFINED
+for a single data view.  Its fusion loop, for each view j, sums the
+OTHER views' matrices (`for (k in 1:LW) if (k != j) sumWJ <- sumWJ +
+Wall[[k]]`) and divides by (LW - 1).  With LW = 1 the sum is the zero
+matrix and the divisor is 0, so the "fused" matrix is 0/0 = NaN in
+every off-diagonal entry; `nextW <- newW %*% NaN-matrix %*% t(newW)`
+is then all NaN, and the package's per-view normalization rescales the
+NaN rows but sets only the diagonal to 0.5.  Measured on epu25p389:
+the fused 389x389 matrix had exactly 150932 = 389x388 NaNs and a 0.5
+diagonal; spectralClustering's row sums are NaN (its `d[d == 0] <-
+.eps` guard only catches zero, not NaN) and eigen() aborts.  The
+degenerate patient is NOT involved: its pre-fusion affinity row is
+finite (row sum 1.35e-05, tiny because its raw HUMAnN profile is
+~100x lower magnitude — the same sample as O25 — but finite), there
+are no NaNs/Infs/zero degrees in the affinity, and every patient looks
+identical in the fused NaN matrix.  epu25p389 (humannrelab only) is
+the first single-type cohort to reach the SNF stage; every frozen
+cohort (THCA 3-type, case B 2-type) has LW >= 2, where (LW-1) >= 1.
+
+Fixes (the multi-view path is bit-identical: both changes are taken
+only on single-type runs, which never ran before):
+* O26a — step4_SNF.R: for a single data type the SNF network is the
+  package's own per-view pipeline applied to the one view -- the exact
+  steps SNF() performs on each view before the fusion iteration: row
+  normalization (off-diagonal row sums scaled to 1/2, zero rows
+  guarded to 1, diagonal 0.5), symmetrization, the K-NN dominateset
+  (keep the K largest entries per row, rows re-normalized to sum 1),
+  then the symmetrization the package applies to its final output.
+  Only the view-mixing fusion is skipped (it is undefined for one
+  view; t = 0 is no escape -- the loop is `for (i in 1:t)` and
+  1:0 == c(1, 0) in R).  An explicit NOTE is printed (the run's log
+  records that fusion was skipped and why).
+* O26b — step4_LRAcluster.R: the frozen types map
+  c(rnaseq="poisson", meth="gaussian", cnvsnp="gaussian") indexed by
+  dataTypes returns NA for any other type name (humannrelab), and
+  LRAcluster()'s dispatch stops with "unknown type NA".  The script's
+  OWN preprocess already fixes the view contract ("rnaseq goes through
+  TMM/voom (poisson view), every other type is z-score scaled
+  (gaussian view)"); the types now derive from that same rule
+  (`ifelse(dataTypes == "rnaseq", "poisson", "gaussian")` — identical
+  for the frozen trio) and an out-of-trio name gets a NOTE.
+
+Evidence: /tmp/opencode/epu25p389/step4snf.log (the verbatim eigen
+abort), snfprobe.R / snfprobe.log / snfprobe146.rds (the fused-NaN map
+and the clean pre-fusion affinity), snfo26probe2.R / its log (post-fix:
+the exact single-view branch on all 389 patients -- finite symmetric
+W, 20-142 nonzeros per row, spectral k=2..9 in 0.8 s; no zero-sd
+patient column for the LRA scale()), chain.log (step4snf FAILED
+rc=1 06:42:47).
+
+Verification: tests/testthat/test-11-step4-robust.R gains (g) O26 — a
+single-type scratch in the epu25p389 shape (the fixture's rnaseqT
+renamed to humannrelabT in the combined rda; the single-type meta
+built by hand, since vilon_make_meta validates the token against the
+3-type fixture): SNF completes (before O26 it aborted in eigen) with
+the single-view NOTE, the k=2..7 cluster CSVs (8 patients), the KM
+rdas and the stats table; LRA completes (before O26: "unknown type
+NA") with the gaussian-view NOTE, the cluster CSVs and the stats
+table.  Multi-view bit-identity is enforced by the goldens (case A
+3-type and case B 2-type both run SNF + LRA).
+
+## O26c (2026-12-10): a time=0 death is infeasible for the Firth fit
+## (SNF's frozen fit set, O13) — excluded with a NOTE
+
+The O26-fixed chain ran step4snf to "done" in 16 s, but with ZERO
+model rows: every one of the 8 k models failed identically,
+
+```
+Error in coxphf(Surv(time, status) ~ intF, data = dat) :
+  NA/NaN/Inf in foreign function call (arg 3)
+```
+
+Root cause (reproduced on the real data, k=5 labels, coxprobe.R):
+SNF's frozen fit set (O13: `!is.na(time)` only) is 308 patients =
+ViLoN's 305 plus 3 time=0 patients, of which 2 are DEAD
+(TXRY10A0558, TXRY13A1031: daystodeath = 0) and 1 is censored
+(TXRY11A0629).  An event at the minimum time makes coxphf's
+penalized-likelihood (Firth) update diverge: the fit on the 308 set
+fails in 0.0 s, the same fit on 308 minus the 2 t=0 deaths (n=306,
+keeping the t=0 censored patient) works (LR p=0.2157), and ViLoN's
+305 set works (156 events).  So the frozen 308 set is numerically
+infeasible, not merely shrunken -- no model can be fit on it at all.
+No frozen cohort ever realized this case: THCA has no events and the
+other frozen cohorts never had a t=0 death in the SNF fit set, so the
+pre-merge `!time<=0` filter O13 removed (which O13 restored to keep
+the time=0 CENSORED patient TCGA-FY-A3NN) was harmless there.  LRA is
+unaffected: its frozen filter already contains `!time <= 0` (fit set
+305, 8 model rows, fine).
+
+Fix (step4_SNF.R, general to all cohorts): the SNF fit set now
+excludes only the infeasible observations -- `time == 0 & censor == 1`
+-- with an explicit NOTE naming them; O13's time=0 CENSORED patients
+stay (that was the whole point of O13), and the network (389), the
+cluster CSVs and the clustering math are untouched.  Result: SNF fit
+set 306 / 156 events, 5 model rows (k=2..6); k=7..9 are dropped by
+the stage's own frozen policy (Firth profile-likelihood CI/p-value
+convergence warning -> error -> `try()` discard), a model-quality
+guard unrelated to O26c.  Best SNF row: k=2, p=0.0557, q=0.2785,
+non-significant.  The alternative (excluding ALL time=0, matching
+ViLoN/LRA at 305) was rejected as a larger deviation from O13 than
+the failure requires.
+
+Evidence: /tmp/opencode/epu25p389/step4snf.log (first O26 run: 8x the
+verbatim coxphf abort + "0 model row(s)"; re-run after O26c: the
+t=0-death NOTE naming TXRY10A0558 + TXRY13A1031, 5 model rows k=2..6,
+k=7..9 the verbatim profile-likelihood non-convergence warning),
+coxprobe.R / coxprobe.log (the 308-vs-306-vs-305 fits + the raw t=0
+rows + the vitalstatus table), chain.log (step4snf ok 07:49:36 with
+0 rows; RERUN step4snf ok 08:14:17 with 5 rows).
+
+Verification: tests/testthat/test-11-step4-robust.R gains (h) O26c --
+the single-type toy with 3 time>0 deaths + 1 death AT time 0: the
+stage completes with the t=0-death NOTE naming the patient, the stats
+table has >= 1 row (pre-O26c: 0), and the t=0 death is in the cluster
+CSV but out of the fit-set rda (7 of 8 patients).

@@ -22,6 +22,20 @@
 #       empty, F1 drops the patient with a NOTE + raw dump, and the run
 #       COMPLETES on the remaining patients (before O25 the error
 #       aborted the whole foreach after all other slots had finished)
+#   (g) O26: a single-data-type cohort (humannrelab-only, the epu25p389
+#       shape) runs to completion: SNFtool::SNF is undefined for one view
+#       (divides by LW-1 = 0 -> all-NaN fused matrix -> eigen abort), so
+#       SNF applies the package's own per-view pipeline (normalize +
+#       symmetrize + dominateset) to the single view, with a NOTE; the
+#       LRA types map fell to NA for non-trio names ("unknown type NA"),
+#       so the view now follows the preprocess contract (non-rnaseq =
+#       gaussian) with a NOTE
+#   (h) O26c: a time=0 DEATH (an event at the minimum time) makes the
+#       Firth fit infeasible (coxphf diverges: "NA/NaN/Inf in foreign
+#       function call" -> every k model aborts -> 0 stats rows).  The
+#       SNF fit set excludes only the t=0 death(s) with a NOTE naming
+#       them (O13's time=0 CENSORED patients are kept; the network and
+#       cluster CSVs are untouched)
 # ---------------------------------------------------------------------------
 
 ## -- scratch-case builder (pattern: test-10's clustfor scratch) ----------
@@ -410,4 +424,157 @@ test_that("O25: a degenerate bpg leaves an empty slot; F1 drops the patient, run
   a <- new.env()
   load(file.path(sc, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = a)
   expect_identical(a$stats, st$stats, label = "stats identical after resume")
+})
+
+test_that("O26: a single-data-type cohort (humannrelab-only) runs SNF and LRA to completion", {
+  cd <- ensure_a("step4vilon")
+  sc <- vilon_robust_scratch(cd, "o26single", c("ppmon\t0", "cores\t8"))
+
+  ## the epu25p389 shape: ONE data type with a name outside the frozen
+  ## trio.  Rename the fixture's rnaseqT to humannrelabT in the combined
+  ## rda and rebuild the meta with the single type token (vilon_make_meta
+  ## validates the token against the fixture's <type>T objects, so the
+  ## single-type meta is built by hand here -- same contract: nData,
+  ## dataTypes, dataTypesVoom, cfgTable; dataTypesVoom is 0 for the
+  ## non-rnaseq name).
+  fx <- new.env()
+  load(file.path(REPO, "tests", "fixtures", "thca_toy_8x500.rda"),
+       envir = fx)
+  humannrelabT <- fx$rnaseqT
+  clinicalData <- fx$clinicalData
+  save(humannrelabT, clinicalData,
+       file = file.path(sc, "humannrelab.T.comPatients.THCA.rda"))
+  unlink(file.path(sc, "rnaseq.meth.cnvsnp.T.comPatients.THCA.rda"))
+  cfgTable <- vilon_read_config(file.path(sc, "config.txt"))
+  cfgTable[["clinical"]] <- TRUE
+  nData <- 1
+  dataTypes <- "humannrelab"
+  dataTypesVoom <- c(humannrelab = 0)
+  save(nData, dataTypes, dataTypesVoom, cfgTable,
+       file = file.path(sc, "meta.T.comPatients.THCA.rda"))
+
+  ## -- SNF: before O26, SNFtool::SNF with one view divides by
+  ##    (LW - 1) = 0 and the fused matrix is all-NaN off the diagonal,
+  ##    so spectralClustering's eigen() aborted the whole stage.  Now:
+  ##    the single-view reduction (the view's own K-NN similarity graph,
+  ##    normalized as SNF normalizes each view) with an explicit NOTE.
+  vilon_run_step4_snf(sc, REPO)
+  out <- readLines(file.path(sc, "step4snf.out"), warn = FALSE)
+  expect_true(any(grepl("NOTE: single data type \\('humannrelab'\\): SNF fusion needs >= 2 views",
+                        out)),
+              label = "the single-view NOTE")
+  expect_true(any(grepl("Step 4 - SNF stratification - done", out)),
+              label = "the SNF done line")
+  ## 8 patients -> the k range clamps to 2:7
+  for (k in 2:7) {
+    f <- file.path(sc, "results",
+                   sprintf("integrated_stratification_SNF.%d.clusters.csv", k))
+    d <- read.csv(f, check.names = FALSE, stringsAsFactors = FALSE)
+    expect_equal(nrow(d), 8, label = paste0("k=", k, ": all 8 patients"))
+    expect_true(all(d$int %in% 1:k),
+                label = paste0("k=", k, ": labels in range"))
+    expect_true(file.exists(file.path(sc, paste0("snf.clusters.", k, ".Rda"))),
+                label = paste0("k=", k, ": the KM rda"))
+  }
+  expect_false(file.exists(file.path(sc, "results",
+      "integrated_stratification_SNF.8.clusters.csv")))
+  st <- new.env()
+  load(file.path(sc, "THCA_humannrelab-int.SNF.Rda"), envir = st)
+  if (nrow(st$stats) > 0)
+    expect_true(all(st$stats$met == "SNF"), label = "the stats method tag")
+
+  ## -- LRA: before O26 the types map fell to NA for the non-trio name
+  ##    and LRAcluster() stopped with "unknown type NA".  Now: the view
+  ##    follows the preprocess contract (non-rnaseq = gaussian) with a
+  ##    NOTE naming the type.
+  vilon_run_step4_lra(sc, REPO)
+  out <- readLines(file.path(sc, "step4lra.out"), warn = FALSE)
+  expect_true(any(grepl("NOTE: LRAcluster view for type\\(s\\) 'humannrelab' = gaussian",
+                        out)),
+              label = "the gaussian-view NOTE")
+  expect_true(any(grepl("Step 4 - LRAcluster stratification - done", out)),
+              label = "the LRA done line")
+  for (k in 2:7) {
+    f <- file.path(sc, "results",
+                   sprintf("integrated_stratification_LRA.%d.clusters.csv", k))
+    d <- read.csv(f, check.names = FALSE, stringsAsFactors = FALSE)
+    expect_equal(nrow(d), 8, label = paste0("k=", k, ": all 8 patients"))
+    expect_true(all(d$int %in% 1:k),
+                label = paste0("k=", k, ": labels in range"))
+    expect_true(file.exists(file.path(sc, paste0("lra.clusters.", k, ".Rda"))),
+                label = paste0("k=", k, ": the KM rda"))
+  }
+  st <- new.env()
+  load(file.path(sc, "THCA_humannrelab-int.LRAcluster.Rda"), envir = st)
+  if (nrow(st$stats) > 0)
+    expect_true(all(st$stats$met == "LRAcluster"),
+                label = "the stats method tag")
+})
+
+test_that("O26c: a time=0 death is excluded from the SNF fit set with a NOTE", {
+  ## epu25p389: 2 patients die at time 0 (daystodeath = 0).  An event at
+  ## the minimum time makes coxphf's Firth update diverge ("NA/NaN/Inf in
+  ## foreign function call"), so EVERY k model aborts and the stage ends
+  ## with zero stats rows (the pre-O26c behavior on the 308 fit set).
+  ## O13 deliberately keeps time=0 CENSORED patients, and they stay --
+  ## only the infeasible t=0 death is dropped from the fit set, with a
+  ## NOTE naming it.  The patient stays in the network and the CSVs.
+  cd <- ensure_a("step4vilon")
+  sc <- vilon_robust_scratch(cd, "o26t0death", c("ppmon\t0", "cores\t8"))
+
+  fx <- new.env()
+  load(file.path(REPO, "tests", "fixtures", "thca_toy_8x500.rda"),
+       envir = fx)
+  humannrelabT <- fx$rnaseqT
+  clinicalData <- fx$clinicalData
+  ## 3 deaths with time > 0 + 1 death AT time 0 (the infeasible one).
+  ## The fixture, like the production rda, carries REAL NAs for the
+  ## missing column: an empty string would survive is.na() and the
+  ## patient would be dropped by the frozen !is.na(time) filter instead
+  ## of the O26c one.
+  for (p in c("TCGA-BJ-A0Z2", "TCGA-BJ-A0Z3", "TCGA-BJ-A0Z5", "TCGA-BJ-A0Z9")) {
+    clinicalData[p, "vitalstatus"] <- "1"
+    clinicalData[p, "daystolastfollowup"] <- NA
+  }
+  clinicalData["TCGA-BJ-A0Z2", "daystodeath"] <- "300"
+  clinicalData["TCGA-BJ-A0Z3", "daystodeath"] <- "500"
+  clinicalData["TCGA-BJ-A0Z5", "daystodeath"] <- "400"
+  clinicalData["TCGA-BJ-A0Z9", "daystodeath"] <- "0"
+  save(humannrelabT, clinicalData,
+       file = file.path(sc, "humannrelab.T.comPatients.THCA.rda"))
+  unlink(file.path(sc, "rnaseq.meth.cnvsnp.T.comPatients.THCA.rda"))
+  cfgTable <- vilon_read_config(file.path(sc, "config.txt"))
+  cfgTable[["clinical"]] <- TRUE
+  nData <- 1
+  dataTypes <- "humannrelab"
+  dataTypesVoom <- c(humannrelab = 0)
+  save(nData, dataTypes, dataTypesVoom, cfgTable,
+       file = file.path(sc, "meta.T.comPatients.THCA.rda"))
+
+  vilon_run_step4_snf(sc, REPO)
+  out <- readLines(file.path(sc, "step4snf.out"), warn = FALSE)
+  expect_true(any(grepl("NOTE: SNF survival fit set excludes 1 time=0 death",
+                        out)),
+              label = "the t=0-death NOTE")
+  expect_true(any(grepl("TCGA-BJ-A0Z9", out)),
+              label = "the NOTE names the patient")
+  expect_true(any(grepl("Step 4 - SNF stratification - done", out)),
+              label = "the SNF done line")
+  ## pre-O26c: every cox fit aborted (t=0 event) -> zero stats rows
+  st <- new.env()
+  load(file.path(sc, "THCA_humannrelab-int.SNF.Rda"), envir = st)
+  expect_true(nrow(st$stats) >= 1,
+              label = "cox runs on the remaining events (pre-O26c: 0 rows)")
+  expect_true(all(st$stats$met == "SNF"), label = "the stats method tag")
+  ## the t=0 death stays in the network/CSVs but out of the fit set
+  lab <- read.csv(file.path(sc, "results",
+                 "integrated_stratification_SNF.2.clusters.csv"),
+                  check.names = FALSE, stringsAsFactors = FALSE)
+  expect_true("TCGA-BJ-A0Z9" %in% lab$sample,
+              label = "still in the cluster CSV")
+  d <- new.env()
+  load(file.path(sc, "snf.clusters.2.Rda"), envir = d)
+  expect_equal(nrow(d$dat), 7, label = "fit set is 8 minus the t=0 death")
+  expect_false("TCGA-BJ-A0Z9" %in% rownames(d$dat),
+               label = "the t=0 death is out of the fit set")
 })
