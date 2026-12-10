@@ -92,7 +92,11 @@ types <- strsplit(typesArg, ",")[[1]]
 
 ## ---- patient order + group membership ----
 metaFiles <- dir(runDir, pattern = "^meta[.]T[.]comPatients[.][^.]+[.]rda$")
-combFiles <- dir(runDir, pattern = "^[^.]+[.][^.]+[.][^.]+[.]T[.]comPatients[.][^.]+[.]rda$")
+## the combined expression rda names ONE component per data type
+## (1..N components -- see make_pw_weights.R); the meta rda is excluded
+combFiles <- grep("^meta[.]",
+                  dir(runDir, pattern = "^[^.]+([.][^.]+)*[.]T[.]comPatients[.][^.]+[.]rda$"),
+                  invert = TRUE, value = TRUE)
 stopifnot(length(metaFiles) == 1)
 combFile <- if (length(combFiles) >= 1) combFiles[1] else stop(
   "combined rda not found in ", runDir)
@@ -112,14 +116,16 @@ cat("patients:", length(patients), "  data types:",
 clRaw <- read.csv(clusters, stringsAsFactors = FALSE, check.names = FALSE)
 ## sample-id resolution, in order:
 ##   1. explicit id column (sample/Sample/sampleID/ID/id; SNF CSVs, xls)
-##   2. TCGA barcodes in the ROW NAMES: ViLoN cluster CSVs (merged and
-##      production) are written with write.table row.names, so the data
-##      rows carry ONE extra leading field and read.csv promotes the
-##      barcode to the row names -- the columns are then only block
-##      probabilities + cluster (there is no id column; the first column
-##      "V1" is a probability, NOT an id)
-##   3. TCGA barcodes in the first column
+##   2. the row names are all patients of this run: ViLoN cluster CSVs
+##      (merged and production) are written with write.table row.names,
+##      so the data rows carry ONE extra leading field and read.csv
+##      promotes the barcode to the row names -- the columns are then
+##      only block probabilities + cluster (there is no id column; the
+##      first column "V1" is a probability, NOT an id)
+##   3. the first column is all patients of this run
 ##   4. positional: rows in the combined-rda patient order (merged CSVs)
+## Detection is by MEMBERSHIP in the run's patient set, not by barcode
+## shape: formats vary by project (TCGA-xx-XXXX vs GDC TXDZ10D0484)
 idCol <- intersect(c("sample", "Sample", "sampleID", "ID", "id"),
                    colnames(clRaw))
 ids <- NULL
@@ -127,12 +133,16 @@ if (length(idCol) > 0) {
   ids <- gsub("[.]", "-", as.character(clRaw[[idCol[1]]]))
 } else {
   rwn <- as.character(rownames(clRaw))
-  likeIds <- function(v)
-    all(grepl("^TCGA[.-][A-Z0-9]{2}[.-][A-Z0-9]{4}$",
-              as.character(head(v, min(5, length(v))))))
-  if (length(rwn) == nrow(clRaw) && likeIds(rwn)) {
+  ## id detection by membership in THIS RUN's patient set, not by
+  ## barcode shape: barcode formats vary by project (TCGA-xx-XXXX vs
+  ## GDC TXDZ10D0484), while "is a patient of this run" is invariant
+  inRun <- function(v)
+    length(v) > 0 &&
+      all(gsub("[.]", "-", as.character(v)) %in%
+          gsub("[.]", "-", patients))
+  if (length(rwn) == nrow(clRaw) && inRun(rwn)) {
     ids <- gsub("[.]", "-", rwn)
-  } else if (likeIds(clRaw[[1]])) {
+  } else if (inRun(as.character(clRaw[[1]]))) {
     ids <- gsub("[.]", "-", as.character(clRaw[[1]]))
   }
 }

@@ -164,9 +164,13 @@ step4's model selection.
   the clustered clinical data; use it to extract per-group patient
   lists, e.g. `rownames(dat)[dat$intF %in% c(1,2)]`), and with
   clinical: `<can>_<types>-int.<met>.Rda` (stats table).
-* step5: `results/significant_model_results.csv` **or**
-  `results/nonesig.txt` (see below), `results/km_*.png`,
-  `results/comparison.png`.
+* step5: `results/significant_model_results.csv` (the survival cohort;
+  the original 12 column names + the facet/stratum name in column 1)
+  **or** `results/nonesig.txt` (see below), plus
+  `results/significant_model_results_full.csv` (the same schema on the
+  full de-novo network) and `results/comparison_full.png` when the
+  survival fit set is a proper subset of the network — otherwise one
+  table + `results/comparison.png` only.  KM curves: `km_*.png`.
 ## Paper-style supplementary analyses (analysis/)
 
 The paper's supplementary pathway analyses — the Fig. S15 / Fig. S14

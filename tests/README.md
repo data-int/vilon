@@ -30,6 +30,12 @@ tests/
   capture_golden.R      # one-shot: (re)write tests/golden/  [long-running]
   make_fixture.R        # rebuild tests/fixtures/ from scratch/tcga_datasets/
   lib/pipeline.R        # case builder, [PIN] patches, step runners, memoization
+  test_vilon_common.R   # unit: config.txt contract + code-root resolution
+  test_step1_readData.R # step1 end-to-end: CSV reader, artifact contract
+  test_step2_normData.R # step2 end-to-end: DE ranked lists, outroot support
+  test_step4_stratification.R  # step4 end-to-end: ViLoN/SNF/LRA artifacts
+  test_step5_genFigs.R  # step5 end-to-end: worlds A-H (real pipeline; the
+                        #   result block runs on injected significant stats)
   fixtures/             # committed, small
     thca_toy_8x500.rda                  # 3-type toy (step-1 output contract)
     thca_toy_8x500.rnaseq.cnvsnp.rda    # 2-type toy (no methT)
@@ -49,7 +55,18 @@ tests/
     test-06-step4-lra.R
     test-07-step5.R
     test-08-known-limitation-2type.R   # flipped after Phase 3
+    test-09-analysis.R  # analysis/ S10/S15/S14 scripts on the toy (O21)
+    test-10-clustfor.R  # clustfor: fit set vs network, all modes (O22)
+    test-11-step4-robust.R  # step4 robustness on long runs, ppmon (O24)
+    test-12-neff.R      # O27: N_eff population-consistent split tables
 ```
+
+The `test_step*.R` / `test_vilon_common.R` files at the `tests/` root
+are standalone step-level harnesses (each runs the REAL merged scripts
+on scratch fixture runs, exits 0/1, no testthat): run them individually
+with `Rscript tests/<file>.R`.  The `testthat/` suite is what
+`run_tests.R` drives (memoized case A; a full run is minutes, reruns
+faster).
 
 ## Running
 

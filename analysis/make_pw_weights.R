@@ -145,7 +145,13 @@ stopifnot(length(kegg_tsv) == nKegg, setequal(kegg_tsv, kegg_ids))
 
 ## ---- run context ------------------------------------------------------------
 metaFiles <- dir(runDir, pattern = "^meta[.]T[.]comPatients[.][^.]+[.]rda$")
-combFiles <- dir(runDir, pattern = "^[^.]+[.][^.]+[.][^.]+[.]T[.]comPatients[.][^.]+[.]rda$")
+## the combined expression rda names ONE component per data type
+## (<type>[.type...][.]T[.]comPatients[.]<can>.rda): 1..N components, so
+## the pattern must not hard-code a 3-type name (the 3-type test toy
+## masked the hard-coding); the meta rda is excluded
+combFiles <- grep("^meta[.]",
+                  dir(runDir, pattern = "^[^.]+([.][^.]+)*[.]T[.]comPatients[.][^.]+[.]rda$"),
+                  invert = TRUE, value = TRUE)
 stopifnot(length(metaFiles) == 1, length(combFiles) >= 1)
 em <- new.env(); load(file.path(runDir, metaFiles[1]), envir = em)
 can          <- sub("^.*T[.]comPatients[.]", "", sub("[.]rda$", "", metaFiles[1]))
@@ -170,12 +176,16 @@ if (length(idCol) > 0) {
   ids <- gsub("[.]", "-", as.character(clRaw[[idCol[1]]]))
 } else {
   rwn <- as.character(rownames(clRaw))
-  likeIds <- function(v)
-    all(grepl("^TCGA[.-][A-Z0-9]{2}[.-][A-Z0-9]{4}$",
-              as.character(head(v, min(5, length(v))))))
-  if (length(rwn) == nrow(clRaw) && likeIds(rwn)) {
+  ## id detection by membership in THIS RUN's patient set, not by
+  ## barcode shape: barcode formats vary by project (TCGA-xx-XXXX vs
+  ## GDC TXDZ10D0484), while "is a patient of this run" is invariant
+  inRun <- function(v)
+    length(v) > 0 &&
+      all(gsub("[.]", "-", as.character(v)) %in%
+          gsub("[.]", "-", patients))
+  if (length(rwn) == nrow(clRaw) && inRun(rwn)) {
     ids <- gsub("[.]", "-", rwn)
-  } else if (likeIds(clRaw[[1]])) {
+  } else if (inRun(as.character(clRaw[[1]]))) {
     ids <- gsub("[.]", "-", as.character(clRaw[[1]]))
   }
 }

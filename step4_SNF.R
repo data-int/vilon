@@ -289,6 +289,11 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
     opt.prev <- options(warn=2)
     ## test for the optimal #C
     fits <- list(int=list())
+    ## O27: per-cn full-network cluster tables + fit-set sizes (the fit
+    ## set is a clinical-data subset of the network; step5 computes the
+    ## N_eff survival-cohort variant from fitSize and the full-network
+    ## variant from fullSize)
+    fullTab <- list(); fitN <- list()
     kmin <- as.numeric(cfgTable$kmin)
     kmax <- as.numeric(cfgTable$kmax)
     ## O10: clamp the cluster range to the patient count
@@ -316,6 +321,10 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
 
             ## save clustered clinical data for KM curves in step5
             save(dat, file=paste0("./snf.clusters.", cn, ".Rda"))
+            ## O27: the survival-cohort size (nrow of the fit set) and
+            ## the FULL-network stratum table (the de-novo cohort)
+            fitN[[cn]] <- nrow(dat)
+            fullTab[[cn]] <- table(comm.SNF.int)
 
             ## zero-event (or single-patient) cohorts cannot fit a cox
             ## model; store an explicit try-error slot (O10)
@@ -375,6 +384,12 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
                 if (length(fit$coef[coef.sel]) > 0) { coefs.max <- exp(max(abs(fit$coef[coef.sel]))) };
                 coefs.p.all <- as.character(paste(fit$prob[coef.sel], collapse=', ' ))
                 coefs.all <- as.character(paste(round(log2(exp((fit$coef[coef.sel]))), digits=2), collapse=', ' ));
+                ## O27: the N_eff bookkeeping -- the FULL-network stratum
+                ## sizes, in the same (non-ref, factor-level) order as
+                ## gr.sizes / facs
+                baseLab <- names(myfits[[fit.n]][[2]])[1]
+                gr.sigFull <- as.character(paste(fullTab[[cn]][
+                    names(gr.sizes)[coef.sel]], collapse=', ' ))
                 my.stats <- c(model=     fn,
                               AIC=       extractAIC(fit)[2],
                               BIC=       extractAIC(fit,k=log(nevent))[2],
@@ -391,7 +406,10 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
                               grAve=     gr.ave,
                               nSig=      sum(coef.sel),
                               pctSig=    sum(coef.sel)/(cn-1),
-                              pFacs=     coefs.p.all
+                              pFacs=     coefs.p.all,
+                              fitSize=   fitN[[cn]],
+                              refSizeFull= as.numeric(fullTab[[cn]][baseLab]),
+                              grSizeFull= gr.sigFull
                               );
                 cat(paste(my.stats, collapse="\t"), "\n");
                 if (is.null(stats)) stats <- data.frame(t(my.stats), stringsAsFactors=FALSE) else stats <- rbind(stats, my.stats);
@@ -408,7 +426,10 @@ if (vilon_check_choice("snf", cfgTable$snf, c("snf", "none")) != "snf") {
                                 maxLog2HR=character(), log2HRs=character(),
                                 grSize=character(), grAve=character(),
                                 nSig=character(), pctSig=character(),
-                                pFacs=character(), stringsAsFactors=FALSE)
+                                pFacs=character(), fitSize=character(),
+                                refSizeFull=character(),
+                                grSizeFull=character(),
+                                stringsAsFactors=FALSE)
         ## 0-row-safe: a bare scalar into a 0-row data frame errors
         stats$fullSize <- rep(nPatients, nrow(stats)) # O8
         met <- 'SNF'

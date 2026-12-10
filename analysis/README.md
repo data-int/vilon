@@ -147,6 +147,13 @@ ref − comp).  The `--pathway` value may be the bare name
 
 ## Notes
 
+* **Any number of data types (1..N) and any patient-id format.**  The
+  combined-expression-rda discovery and the cluster-CSV id detection
+  are shape-agnostic: the type name may have 1..N components (O28),
+  and ids are recognized by membership in the run's patient set, not
+  by barcode shape (row-names or first-column layout).  The 3-type
+  TCGA toy (test-09) plus the 1-type GDC-id production use
+  (epu25p389) cover both axes.
 * **Single-threaded by default.** The per-patient loop is sequential
   (`--cores` for parallelism); use the single-threaded BLAS exports from
   the runbook, as for the main pipeline.  With those exports the

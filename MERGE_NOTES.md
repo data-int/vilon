@@ -1902,3 +1902,249 @@ the single-type toy with 3 time>0 deaths + 1 death AT time 0: the
 stage completes with the t=0-death NOTE naming the patient, the stats
 table has >= 1 row (pre-O26c: 0), and the t=0 death is in the cluster
 CSV but out of the fit-set rda (7 of 8 patients).
+
+## O27 (2026-12-10): N_eff mixed two populations (fit-set stratum size
+## over the full-network size) — step4 gains three stats columns,
+## step5 splits the summary table by population (original 12 column
+## names kept, facet named in column 1; the _full mirror and the
+## full-network figure only when fit set != network; paper's rounded
+## HR kept)
+
+The paper's N_eff (gkac988 Eq. 1, PMC9841426) is
+round((HR-1)*Ng, 2)/N*1000 with Ng and N from the SAME population.
+The pre-O27 step5 computed (HR-1)*grSize over fullSize: the stratum
+size from the SURVIVAL fit set, the denominator from the FULL de-novo
+network.  Invisible in every frozen cohort (there fit set == network),
+but with clustfor=full and partial clinical data the epu25p389 run hit
+it directly: 389-network, 305-fit set, so the ViLoN k=5 scores were
+(1.71-1)*54/388 = 98 (intF1) and (1.79-1)*39/388 = 79 (intF3) instead
+of population-consistent values.
+
+Fix, in four parts (user-approved: BOTH population-consistent
+variants with the survival-cohort one primary, plus facet labels;
+the comparison figure in TWO versions when the populations differ;
+the summary table SPLIT by population the same way -- O27c, after
+the first reorganization put both variants in one 17-column table;
+the paper's rounding kept):
+
+1. step4_ViLoN.R / step4_SNF.R / LRAcluster/step4_LRAcluster.R:
+   three new stats-table columns — fitSize (total survival-fit-set
+   size), refSizeFull (reference stratum in the FULL network),
+   grSizeFull (per-facet stratum sizes in the full network).
+   Clustering and the network are untouched; only the stats record
+   grows.  (An initial revision also stored the unrounded facet
+   log2HRs as log2HRsExact so step5 could compute from them; that
+   column was REMOVED again when the paper's rounding was kept --
+   see part 2 -- because it then had no consumer.)
+
+2. step5_genFigs.R: two N_eff scores per significant facet:
+   prod = round((hrE-1)*grSize, 2)/fitSize*1000 — N_eff on the
+   SURVIVAL cohort, the primary score (table order + symbol size);
+   prodFull = round((hrE-1)*grSizeFull, 2)/fullSize*1000 — N_eff on
+   the FULL de-novo network (denominator is the clustered population
+   fullSize, not refSizeFull+grSizeFull).  Both are floored.  The
+   hazard ratio stays on the PAPER's rounded HR: hrE = absHR =
+   round(2^|log2HR|, 2) from the stats table's 2-dp log2HRs --
+   exactly the value Eq. 1 was fed when the paper's tables were
+   generated (the frozen pipeline is the reproduction), so the
+   frozen numbers are reproduced bit-exactly on pre-O27 AND O27
+   stats tables.  Computing from the unrounded coefficients instead
+   is NOT reproduction-preserving: for epu25p389 intF3 (exact
+   log2HR -0.842703) the full-network N_eff would move 95 -> 96
+   (0.79*47/388*1000 = 95.70 vs 0.79345*47/388*1000 = 96.11).  New
+   `facet` column: rows were previously identifiable only by
+   matching grSize against the stratum table.  O27c (below): the
+   summary table is SPLIT by population -- it is no longer one
+   17-column frame but significant_model_results.csv (the survival
+   cohort) plus, only when the fit set is a proper subset of the
+   network, significant_model_results_full.csv (the full network);
+   each keeps the ORIGINAL 12 column names with the facet/stratum
+   name prepended as column 1.  Litbench reference rows belong to
+   the PRIMARY table only (their strata are relative to their own
+   cohorts) and carry NA for the facet (plotted with pch 0).  The
+   trade-off figure is
+   population-specific (x = affected fraction of that population,
+   symbol size = that population's N_eff, colored best-model mark =
+   its argmax): the SURVIVAL-cohort version (comparison.png, the
+   frozen file -- bit-identical where fit set == network) is always
+   drawn, and when any significant facet row has fit set a proper
+   subset of the network (partial clinical data) the FULL-network
+   version (comparison_full.png) is drawn as well; when the
+   populations coincide the second figure would be a duplicate and
+   is not written.
+
+3. Backward compatibility (frozen cohorts / pre-O27 stats tables):
+   fitSize <- fullSize, grSizeFull <- grSize, refSizeFull <- NA.
+   Result: prod is BIT-IDENTICAL to the pre-O27 value and
+   prodFull == prod exactly (fit set == network), so no frozen
+   result changes -- and the frozen single comparison.png is
+   unchanged (one population, one figure).
+
+Edge cases (audited, all safe): (i) NO clinical data — step4 still
+clusters the full network but step5 finds no fit set and is a no-op
+(no significant rows, no table); (ii) clinical data for ALL
+patients — fit set == network, both variants coincide; (iii)
+PARTIAL clinical data (the fix's target) — fit set is a proper
+subset, both variants reported.  In every mode the fullSize
+denominator is the clustered population, clustering always covers
+the full network and labels come from the fit table, so all
+lookups are NA-free; the step5 zero-row edges (nSig=0, no model
+clears the filter) predate O27 and are unreachable for a fitted
+run.
+
+epu25p389 effect (ViLoN k=5, HRs unchanged): intF1 prod 98 -> 125
+(survival cohort), 131 on the full network; intF3 prod 79 -> 101,
+95 on the full network (96 would be the exact-HR value -- the
+part-2 counterexample in production; pre-O27 table: 12 cols, prod
+only, from the fit set over 388).  Regenerated results verified
+(O27c step5-only re-run; step4 artifacts untouched): primary
+significant_model_results.csv
+`intF1,ViLoN,int,5,0.041,0.041,1642,54,177,305,1.71,0.77,125` /
+`intF3,ViLoN,int,5,0.041,0.041,1642,39,177,305,1.79,-0.84,101`
+(ordered by -prod); significant_model_results_full.csv
+`intF1,...,72,229,388,1.71,0.77,131` / `intF3,...,47,229,388,1.79,-0.84,95`
+(fit 305 a proper subset of the 388 network -> both tables
+written); km_best_ViLoN.png BIT-IDENTICAL to the pre-O27 file (md5
+9dbad45f...); comparison.png + comparison_full.png BIT-IDENTICAL to
+the O27b figures (md5 116289b1... / 0cde44e5...) -- the table
+split changed no figure; cluster CSVs unchanged.
+
+Verification: new tests/testthat/test-12-neff.R, 52 assertions
+(15+5+32) —
+(a) the THREE step4 columns' schema/content on the stats tables of
+all three methods, including the 0-row (all-censored) schema (15);
+(b) partial clinical x clustfor=full end-to-end: the fit set is
+the KM rda (6 of 8), the network stays 8, the fit-set NOTE prints
+(5); (c) step5 tables on a synthetic 8-network/6-fit-set world
+(32): the pre-O27 fallback writes ONE table reproducing the frozen
+columns 2-13 exactly (fullSize falls back to 8, prod =
+floor(round((1.71-1)*5,2)/8*1000) = 443, no _full file, no
+full-network figure); the O27 world writes the PRIMARY table on
+the survival cohort (fullSize = 6, prod 591) and the _full mirror
+on the network (fullSize = 8, grSize 7, prod 621) with the SAME
+13-column schema, both from the 2-dp absHR (round(2^|0.77|,2) =
+1.71), the N_eff geometry holds per population, and the
+full-network table + figure contract (written only when the
+populations differ).  Three test-side defects fixed during
+development (test bugs, not pipeline bugs): as.data.frame() on a
+named atomic vector yields a 1-column frame (use as.list),
+stratum sizes had to fit the geometry (ref 1/sig 5 of fit set 6;
+1/7 of network 8), and fullSize is INTEGER in real step4 output
+(all other stats columns character).  Golden re-captured
+2026-12-10 16:29 (the three step4 rdas lost the 4th,
+since-removed column).  Full suite: 873 passed / 0 failed /
+0 errors / 0 warnings / 0 skipped (pre-O27 baseline 821 + the 52
+new).
+
+Legacy harness (tests/test_step5_genFigs.R) REBASED, VERSION v3:
+the harness's last green run (2026-12-05 02:06) predates commit
+1058202 ("per-patient SBM explore range is 2..Inf, not kmin..kmax",
+Dec 5 22:52), which changed the fixture's per-patient community
+partitions and therefore every integrated cluster -- the REAL
+fixture stats no longer clear step5's q.model < 0.05 filter, and
+no toy fixture in the repo yields a significant model (testthat's
+8-patient toy lands on the no-op path too).  The failure was NOT
+environment drift: coxphf 1.13.4 and blockmodels 1.1.5 in the
+shared arch library are unchanged since 2023-09-22, and the
+testthat A-3type golden world is bit-reproducible through the same
+BM_gaussian(ncores) path.  The rebase mirrors the
+frozen-compare harness's established synsig idiom
+(cmp_inject_synsig_stats): right before step5, the three stats
+rdas are overwritten with ONE synthetic significant row per method
+(real schema, strata summing to n = 24, cns that exist in the REAL
+cluster rdas, O27 columns carrying the complete-clinical identity
+fit set == network), so the result block EXECUTES on real step4
+clusters -- A: 7 facet rows (2+2+3), km_best for all three
+methods (the LRA curve proves the O6 prefix map), comparison.png
+and NO full-network artifacts (no comparison_full.png, no
+significant_model_results_full.csv -- fit set == network); D:
+filter-empty
+rebuilt to the O14 semantics (the filter is the frozen q.model <
+0.05; pmodel only governs step4) by bumping every model q above
+the threshold; E: kmfor = all over all three methods x 8 cns =
+24 curves; G: the LRA row narrowed to ONE facet (re-proves O6);
+H: + the 3 q < 0.05 literature rows (10 total).  Fixed values: a
+code-path test, not a data claim.  O27c re-run: the harness checks
+the split contract now (A: -prod order, the pinned ViLoN intF3 row
+grSize 4 / refSize 18 / absHR 1.80 -> prod 133, no _full table;
+H: lit facet NA, no _full table; every world's check_table on the
+13-column schema) -- ALL PASS 102/0 (2026-12-10 19:20, the run
+against the final step5), and the
+O27c step5-only production re-run wrote the two tables above with
+both comparison figures and all KM curves BIT-IDENTICAL to O27b
+(the split touched no figure code).
+
+Lit-in-figures semantics (verified against frozen main, co-author
+question "should the literature models be shown in both?"): the
+litbench rows are rbind'd into BOTH figure versions' data but are
+drawn with pch 0 = invisible in both (frozen semantics; the legend
+gains a "reference" entry only when litbench is on).  The
+survival-cohort figure's best-mark loop has NO NA guard (frozen
+code), so the max-prod lit row carries the black best-model mark
+there (H world: tcga14_macis, absHR 50.89 at 6.1% of its own
+cohort); the full-network figure guards on !is.na(selProd), so lit
+rows never earn a mark there -- they have no N_eff on the de-novo
+network.
+
+## O28 (2026-12-10): analysis/ hard-coded a 3-type name and TCGA
+## barcodes -- first production use (epu25p389, 1 type, GDC ids)
+## created the S15/S14/S10 outputs
+
+The analysis/ scripts (O21) had only ever run on the 3-type TCGA toy
+(test-09).  First production use -- epu25p389 (1 data type
+humannrelab, GDC-style patient ids TXDZ10D0484, 389 matrix / 388
+network) -- exposed two latent bugs, both in make_pw_weights.R AND
+pathway_rank_change.R (rank_change.R only reads weight files):
+
+1. The combined-expression-rda discovery
+   (^[^.]+[.][^.]+[.][^.]+[.]T[.]comPatients...) hard-coded a
+   3-COMPONENT type name: every 1- or 2-type run died with
+   "length(combFiles) >= 1 is not TRUE" (the 3-type toy masked it).
+   Fix: 1..N components (^[^.]+([.][^.]+)*[.]T[.]comPatients...)
+   plus an explicit meta-rda exclusion -- the relaxed pattern would
+   otherwise match meta.T.comPatients.<can>.rda as a 1-"type" name.
+   Unit-checked against 1/2/3/4-type names, the meta rda, and stats
+   rda names.
+2. Cluster-CSV id detection required TCGA-SHAPED barcodes
+   (^TCGA[.-][A-Z0-9]{2}[.-][A-Z0-9]{4}$): GDC-style ids fell through
+   to the positional fallback and died with "388 rows != 389
+   patients" -- the 389th matrix patient is exactly the
+   clinical-excluded one the id branch handles with its NOTE.  Fix:
+   detection by membership in the run's patient set (dot-normalized),
+   invariant to barcode shape and to the row-names-vs-first-column
+   layout (both occur in the wild: write.table row.names depends on
+   the upstream rownames).
+
+Verification: full suite 873 green after the edits (test-09's 3-type
+path unchanged, 2026-12-10 21:38).  epu25p389 production outputs
+(first time the analysis suite ran on this run; single-threaded,
+~30 min for the 389-patient weight loop, nKegg = 1319), in
+epu25p389/analysis/, groups = the two significant facets vs the
+reference stratum of ViLoN k=5 (mirroring results/pathway/):
+
+* make_pw_weights: 389 patients (1 excluded with the NOTE);
+  grRef (intF2) = 229, grF1 (intF1) = 72, grF3 (intF3) = 47 -- the
+  full-network k=5 sizes; escc.gr{Ref,F1,F3}.pw-weights.recomputed.tsv.
+* rank_change (focus=comp, default thr 2, top 25): intF1_vs_ref and
+  intF3_vs_ref tables + S15-style figures (1650x1500 PNG); union
+  rows 35, drilled down 33/34; the highlighted pathway in BOTH pairs
+  is K00297 (ref rk 8 -> facet rk 1) -- the most central pathway in
+  both survival facets.
+* pathway_rank_change: full 1319-pathway rank-change CSVs + top-25
+  union + report for both pairs (the top-25s are nearly identical
+  across groups -- the microbiome core); greatest changes K12267
+  (+17 vs intF1 / +15 vs intF3, i.e. ref-enriched), then K02945 /
+  K00800.  S10-style drill-down of K00297 (46 member genes; each K
+  number here is a multi-gene ortholog, tab-separated in the c2 file)
+  for both pairs (drilldown_K00297_2vs{1,3}.csv).
+* Data property, not a bug: HUMAnN relabel abundances are ~1e-5, so
+  S10's per-patient log2(x+1) differences are ~1e-6 in magnitude by
+  construction (the paper's RNA-seq counts make them O(1)); the
+  Welch/Student p columns carry the group signal (a few genes at
+  p < 0.05).  The results/pathway/ DE table uses ratio semantics,
+  hence its O(1) log2FCs on the same matrix.
+
+Also: tests/README.md's layout listing stopped at test-08 and never
+listed the five tests/-root step-level harnesses (test_vilon_common,
+test_step1/2/4/5) -- completed; the per-test detail stays in the
+MERGE_NOTES O entries and the test file headers.

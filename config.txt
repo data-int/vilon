@@ -51,7 +51,9 @@ kmfor	best
 ## 'none' (default) keeps the summary table and comparison.png free of
 ## literature rows; otherwise the name of a benchmark table in the code
 ## root's literature/ directory (e.g. tcga_cell14_clinRiskRes.txt).  The
-## table's q < 0.05 rows are appended to significant_model_results.csv and
+## table's q < 0.05 rows are appended to significant_model_results.csv
+## (the survival-cohort table only -- the _full mirror carries facet
+## rows, since the lit strata are relative to their own cohorts) and
 ## plotted as 'clinical' reference points in comparison.png (frozen-main
 ## semantics: AIC NA, q.model <- q, pch 0).
 litbench	none

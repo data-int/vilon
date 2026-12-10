@@ -8,11 +8,24 @@
 ##
 ## Artifacts (in the working root):
 ##     results/significant_model_results.csv   -- when a model clears
-##                                                the filter
+##                                                the filter: the
+##                                                survival cohort (fit
+##                                                set) -- the original
+##                                                12 column names + the
+##                                                facet/stratum name in
+##                                                column 1
+##     results/significant_model_results_full.csv -- the same schema on
+##                                                the full de-novo
+##                                                network, only when the
+##                                                fit set is a proper
+##                                                subset of the network
 ##     results/nonesig.txt                     -- no-op marker, otherwise
 ##     results/km_best_<met>.png               -- kmfor = best (default)
 ##     results/km_all_<met>.<cn>.png           -- kmfor = all
 ##     results/comparison.png                  -- trade-off figure
+##     results/comparison_full.png             -- full-network version,
+##                                                same trigger as the
+##                                                _full table
 ##
 ## Usage:
 ##     Rscript step5_genFigs.R
@@ -91,23 +104,68 @@ step5 <- function() {
 
     ## -- expand to one row per significant facet (frozen math) --
     ## rows with an empty log2HRs (nSig = 0) expand to zero rows
+    ## (strsplit("") is zero-length, so every per-facet vector below
+    ## stays aligned with the log2HR column)
+    nFacets <- sapply(strsplit(as.character(d$log2HRs), ", "), length)
     dd <- data.frame(log2HR = as.numeric(unlist(strsplit(as.character(d$log2HRs), ", "))))
+    ## O27: the facet name (the stats' space-separated facs field, same
+    ## order as log2HRs) -- previously the rows were only identifiable
+    ## by matching grSize against the stratum table
+    dd$facet <- unlist(strsplit(as.character(d$facs), " "))
     dd$grSize <- as.numeric(unlist(sapply(strsplit(d$grSize, ", "), function(r) r[-1])))
-    dd$fullSize <- rep(d$fullSize, sapply(strsplit(as.character(d$log2HRs), ", "), length))
-    dd$met <- rep(d$met, sapply(strsplit(as.character(d$log2HRs), ", "), length))
-    dd$model <- rep(d$model, sapply(strsplit(as.character(d$log2HRs), ", "), length))
-    dd$cn <- rep(d$cn, sapply(strsplit(as.character(d$log2HRs), ", "), length))
-    dd$AIC <- rep(d$AIC, sapply(strsplit(as.character(d$log2HRs), ", "), length))
-    dd$id <- rep(d$id, sapply(strsplit(as.character(d$log2HRs), ", "), length))
+    dd$fullSize <- rep(d$fullSize, nFacets)
+    dd$met <- rep(d$met, nFacets)
+    dd$model <- rep(d$model, nFacets)
+    dd$cn <- rep(d$cn, nFacets)
+    dd$AIC <- rep(d$AIC, nFacets)
+    dd$id <- rep(d$id, nFacets)
+    ## O27: the two N_eff populations.  fitSize = the patients entering
+    ## the survival analysis (the fit set -- a clinical-data subset of
+    ## the network since clustfor=full); fullSize = the whole de-novo
+    ## network.  grSizeFull / refSizeFull are the same strata in the
+    ## full network.  Stats tables written before O27 lack the columns:
+    ## in the frozen world fit set == network, so fullSize is the exact
+    ## fitSize fallback and the full-network strata ARE the fit-set
+    ## strata (exact fallback, no value change).
+    if ("fitSize" %in% names(d))
+        dd$fitSize <- rep(as.numeric(d$fitSize), nFacets)
+    else
+        dd$fitSize <- as.numeric(dd$fullSize)
+    if ("refSizeFull" %in% names(d))
+        dd$refSizeFull <- rep(as.numeric(d$refSizeFull), nFacets)
+    else
+        dd$refSizeFull <- rep(NA_real_, sum(nFacets))
+    if ("grSizeFull" %in% names(d))
+        dd$grSizeFull <- as.numeric(unlist(strsplit(as.character(d$grSizeFull), ", ")))
+    else
+        dd$grSizeFull <- dd$grSize
+    ## O27: the hazard-ratio math stays on the PAPER's rounded HR:
+    ## absHR = round(2^|log2HR|, 2) from the stats table's 2-dp log2HRs
+    ## is exactly the value Eq. 1 was fed when the paper's tables were
+    ## generated (the frozen pipeline is the reproduction), so the
+    ## frozen numbers are reproduced bit-exactly -- on pre-O27 tables
+    ## AND on O27 tables.  Computing from the unrounded coefficients
+    ## instead is NOT reproduction-preserving: for epu25p389 intF3 the
+    ## full-network N_eff would move 95 -> 96 (0.79*47/388*1000 =
+    ## 95.70 vs 0.79345*47/388*1000 = 96.11, exact log2HR -0.842703).
     dd$absHR <- round(2^abs(dd$log2HR), 2)
-    dd$prod <- round((dd$absHR - 1) * dd$grSize, 2) / dd$fullSize * 1000
+    hrE <- dd$absHR
+    ## O27: prod = N_eff on the SURVIVAL cohort (Ng and N both from the
+    ## fit set -- the frozen math mixed Ng from the fit set with N from
+    ## the full network, which is invisible only when fit set ==
+    ## network); prodFull = N_eff on the FULL de-novo network.
+    dd$prod <- round((hrE - 1) * dd$grSize, 2) / dd$fitSize * 1000
+    dd$prodFull <- if (is.null(dd$grSizeFull) ||
+                       all(is.na(dd$grSizeFull)))
+        rep(NA_real_, nrow(dd))
+        else round((hrE - 1) * dd$grSizeFull, 2) / dd$fullSize * 1000
     dd$refSize <- as.numeric(unlist(sapply(strsplit(d$grSize, ", "),
         function(r) {
             len <- length(r)
             rep(gsub("]", "", gsub("\\[", "", r[1])), len - 1)
         })))
-    dd$pctSig <- rep(d$pctSig, sapply(strsplit(as.character(d$log2HRs), ", "), length))
-    dd$q.model <- rep(d$q, sapply(strsplit(as.character(d$log2HRs), ", "), length))
+    dd$pctSig <- rep(d$pctSig, nFacets)
+    dd$q.model <- rep(d$q, nFacets)
     ## we look at cn=kmin..kmax, integrated, adjusted p-value relevant
     dd$p <- as.numeric(unlist(strsplit(d$pFacs, ", ")))
 
@@ -150,6 +208,7 @@ step5 <- function() {
     dd$q <- round(dd$q, 3)
     dd$q.model <- round(as.numeric(dd$q.model), 3)
     dd$prod <- floor(dd$prod)
+    dd$prodFull <- floor(dd$prodFull)
 
     ## -- optional literature benchmark (OPT-IN) --
     ## Frozen main had this hard-wired ON (the TCGA ccRCC "Cell 2014"
@@ -173,21 +232,60 @@ step5 <- function() {
         litProd$id <- (max(dd$id) + 1):(max(dd$id) + nrow(litProd))
         litProd$AIC <- NA
         litProd$q.model <- litProd$q
+        ## O27: the literature tables predate the N_eff columns; the
+        ## reference rows carry NA (they are plotted with pch 0)
+        for (cl in c("facet", "fitSize", "refSizeFull", "grSizeFull",
+                     "prodFull"))
+            if (!cl %in% names(litProd)) litProd[[cl]] <- NA
         litProd <- litProd[litProd$q < 0.05, ]
         cat("Literature benchmark:", nrow(litProd), "row(s) with q < 0.05",
             "from", litbench, "\n")
     }
 
-    ## -- the summary table --
-    tabSel <- c("met", "model", "cn", "q", "q.model", "AIC", "grSize",
-                "refSize", "fullSize", "absHR", "log2HR", "prod")
-    tabSav <- dd[, tabSel]
+    ## -- the summary tables (split by population) --
+    ## O27c: each table keeps the ORIGINAL pipeline's 12 column names,
+    ## with the facet/stratum name prepended as column 1 -- a frozen
+    ## cohort (fit set == network) reproduces the frozen table exactly
+    ## in columns 2-13.  The PRIMARY table carries the SURVIVAL-cohort
+    ## values: grSize/refSize are the fit-set strata, fullSize is the
+    ## fit-set size, prod = N_eff on the fit set (the primary score:
+    ## table order + symbol size).  When the two populations differ
+    ## (same trigger as comparison_full.png) the _full table mirrors
+    ## the same schema on the FULL de-novo network: grSize/refSize are
+    ## the full-network strata, fullSize is the network size, prod =
+    ## N_eff on the full network.  absHR = round(2^|log2HR|, 2) on the
+    ## stats table's 2-dp log2HRs in both (the paper's rounded math --
+    ## see the N_eff block above; the log2HR column keeps the frozen
+    ## 2-dp display).  The literature reference rows belong to the
+    ## PRIMARY table only: their strata are relative to their own
+    ## cohorts, not to this run's network (and they stay invisible in
+    ## the figures in both versions -- frozen semantics, pch 0).
+    tabSel <- c("facet", "met", "model", "cn", "q", "q.model", "AIC",
+                "grSize", "refSize", "fullSize", "absHR", "log2HR",
+                "prod")
+    fitTab <- dd[, tabSel]
+    fitTab$fullSize <- as.numeric(dd$fitSize)
     if (!is.null(litProd))
-        tabSav <- rbind(tabSav, litProd[, tabSel])
+        fitTab <- rbind(fitTab, litProd[, tabSel])
     tabFile <- file.path(results, "significant_model_results.csv")
-    write.table(tabSav[order(-tabSav$prod), ], tabFile,
+    write.table(fitTab[order(-fitTab$prod), ], tabFile,
                 sep = ",", row.names = FALSE, quote = FALSE)
-    cat("Saved", tabFile, "(", nrow(tabSav), "row(s))\n")
+    cat("Saved", tabFile, "(", nrow(fitTab), "row(s))\n")
+    ## the full-network mirror (facet rows only): written, like the
+    ## full-network figure, only when the fit set is a proper subset
+    ## of the network
+    popFull <- any(!is.na(dd$fitSize) & dd$fitSize != dd$fullSize)
+    if (popFull) {
+        fullTab <- dd[, tabSel]
+        fullTab$grSize <- as.numeric(dd$grSizeFull)
+        fullTab$refSize <- as.numeric(dd$refSizeFull)
+        fullTab$prod <- as.numeric(dd$prodFull)
+        tabFullFile <- file.path(results,
+                                 "significant_model_results_full.csv")
+        write.table(fullTab[order(-fullTab$prod), ], tabFullFile,
+                    sep = ",", row.names = FALSE, quote = FALSE)
+        cat("Saved", tabFullFile, "(", nrow(fullTab), "row(s))\n")
+    }
 
     ## -- Kaplan-Meier curves --
     kmfor <- vilon_check_choice("kmfor", cfgTable$kmfor,
@@ -263,8 +361,19 @@ step5 <- function() {
     }
 
     ## -- the trade-off figure --
+    ## O27: the figure is population-specific: x = the affected fraction
+    ## of THAT population, symbol size = that population's N_eff, the
+    ## colored best-model mark = the argmax of that N_eff.  Always the
+    ## SURVIVAL-cohort version (the primary N_eff; the frozen
+    ## comparison.png -- bit-identical in the frozen world where fit
+    ## set == network).  When the fit set is a proper subset of the
+    ## network (partial clinical data) the FULL-network version is
+    ## drawn as well (comparison_full.png); when the two populations
+    ## coincide the second figure would be a duplicate and is not
+    ## written.
     sel <- c("met", "model", "cn", "q", "id", "absHR", "log2HR", "grSize",
-             "prod", "refSize", "fullSize")
+             "prod", "refSize", "fullSize", "fitSize", "grSizeFull",
+             "prodFull")
     ddd <- dd[, sel]
     if (!is.null(litProd))
         ddd <- rbind(ddd, litProd[, sel])
@@ -296,61 +405,102 @@ step5 <- function() {
     X11.options(type = "dbcairo")
     widthInInch <- 3 * 210
     heightInInch <- 3 * 210
-    fileName <- file.path(results, "comparison.png")
-    png(fileName, width = widthInInch, height = heightInInch, type = "cairo")
-    on.exit(dev.off(), add = TRUE)
 
-    par(mar = c(6, 5, 5, 1))
-    plot((ddd$grSize / ddd$fullSize * 100)[msel],
-         (100 * (ddd$absHR - 1))[msel],
-         ylim = c(0, ymax),
-         xlim = c(0, 50),
-         pch = pchs,
-         cex = sqrt(ddd$prod / 100)[msel],
-         col = "black",
-         main = "Patient-stratification trade offs\nPatient numbers vs Risk prediction",
-         sub = "symbol size = product-score",
-         xlab = "affected patient numbers [%]",
-         ylab = "relative risk change [%]",
-         cex.axis = 1.3, cex.lab = 1.3, cex.sub = 1.2)
-    mtext(" \n colours symbolize best models", 1, 5, cex = 1.2)
+    drawComparison <- function(useFull) {
+        popSize <- if (useFull) ddd$fullSize else ddd$fitSize
+        popGr <- if (useFull) ddd$grSizeFull else ddd$grSize
+        popProd <- if (useFull) ddd$prodFull else ddd$prod
+        ## the affected fraction of this population; rows without it
+        ## (pre-O27 literature rows lack fitSize/grSizeFull) keep the
+        ## full-cohort fraction (frozen semantics)
+        xPct <- ifelse(is.na(popSize) | popSize == 0,
+                       ddd$grSize / ddd$fullSize * 100,
+                       popGr / popSize * 100)
+        cex <- sqrt(popProd / 100)
+        ## literature rows have no N_eff in the full-network version:
+        ## they are invisible anyway (pch 0, NA x) -- keep cex finite
+        cex[is.na(cex)] <- 1
+        subTxt <- if (useFull)
+            "symbol size = N_eff (full network)"
+            else "symbol size = N_eff (survival cohort)"
+        fileName <- file.path(results, if (useFull)
+                                "comparison_full.png" else "comparison.png")
+        png(fileName, width = widthInInch, height = heightInInch,
+            type = "cairo")
+        on.exit(dev.off(), add = TRUE)
+        par(mar = c(6, 5, 5, 1))
+        plot(xPct[msel],
+             (100 * (ddd$absHR - 1))[msel],
+             ylim = c(0, ymax),
+             xlim = c(0, 50),
+             pch = pchs,
+             cex = cex[msel],
+             col = "black",
+             main = "Patient-stratification trade offs\nPatient numbers vs Risk prediction",
+             sub = subTxt,
+             xlab = "affected patient numbers [%]",
+             ylab = "relative risk change [%]",
+             cex.axis = 1.3, cex.lab = 1.3, cex.sub = 1.2)
+        mtext(" \n colours symbolize best models", 1, 5, cex = 1.2)
 
-    ## mark the highest products per method
-    ddd.best <- c()
-    for (met in unique(ddd$met)) {
-        d <- ddd[ddd$met == met, ]
-        ddd.best <- rbind(ddd.best, d[d$prod == max(d$prod), ])
+        ## mark the highest N_eff per method IN THIS population; a
+        ## method with no N_eff here (literature rows in the
+        ## full-network figure) contributes no mark
+        d2 <- ddd
+        d2$selProd <- popProd
+        d2$xPct <- xPct
+        ddd.best <- c()
+        for (met in unique(d2$met)) {
+            d <- d2[d2$met == met, ]
+            have <- !is.na(d$selProd)
+            if (any(have))
+                ddd.best <- rbind(ddd.best,
+                    d[have & (d$selProd == max(d$selProd, na.rm = TRUE)), ])
+        }
+        ## M2: points() on the empty best-set (ddd is non-empty here, but the
+        ## guard is what the frozen code lacked)
+        if (nrow(ddd.best) > 0)
+            points(x = ddd.best$xPct,
+                   y = (100 * (ddd.best$absHR - 1)),
+                   cex = sqrt(ddd.best$selProd / 100),
+                   pch = c(25, 24, 15, 21),
+                   col = c("magenta", "darkorange1", "cyan", "black"),
+                   bg = c("magenta", "darkorange1", "cyan", "black"))
+
+        points(0, 0, col = "black", pch = 20)
+        if (!is.null(litProd))
+            legend("topright", c("ViLoN", "SNF", "LRAcluster", "reference",
+                                 "best model"),
+                   pch = c(6, 2, 1, 0, 20), col = c(rep("black", 4), "white"),
+                   cex = 1.1)
+        else
+            legend("topright", c("ViLoN", "SNF", "LRAcluster"),
+                   pch = c(6, 2, 1), col = c(rep("black", 3), "white"), cex = 1.1)
+        abline(h = 0, lty = "dotted")
+        ## dev.off() via on.exit: closes the device on the normal path AND if
+        ## plotting errors midway (an explicit dev.off() here would run twice)
     }
-    ## M2: points() on the empty best-set (ddd is non-empty here, but the
-    ## guard is what the frozen code lacked)
-    if (nrow(ddd.best) > 0)
-        points(x = (ddd.best$grSize / ddd.best$fullSize * 100),
-               y = (100 * (ddd.best$absHR - 1)),
-               cex = sqrt(ddd.best$prod / 100),
-               pch = c(25, 24, 15, 21),
-               col = c("magenta", "darkorange1", "cyan", "black"),
-               bg = c("magenta", "darkorange1", "cyan", "black"))
+    drawComparison(FALSE)
+    ## the full-network version under the same trigger as the _full
+    ## table (computed above, on dd): any significant facet row with
+    ## the fit set a proper subset of the network; literature rows
+    ## (fitSize NA) never trigger it
+    if (popFull)
+        drawComparison(TRUE)
 
-    points(0, 0, col = "black", pch = 20)
-
-    if (!is.null(litProd))
-        legend("topright", c("ViLoN", "SNF", "LRAcluster", "reference",
-                             "best model"),
-               pch = c(6, 2, 1, 0, 20), col = c(rep("black", 4), "white"),
-               cex = 1.1)
-    else
-        legend("topright", c("ViLoN", "SNF", "LRAcluster"),
-               pch = c(6, 2, 1), col = c(rep("black", 3), "white"), cex = 1.1)
-    abline(h = 0, lty = "dotted")
-    ## dev.off() via on.exit: closes the device on the normal path AND if
-    ## plotting errors midway (an explicit dev.off() here would run twice)
-
+    tabWord <- if (popFull)
+        "tables (survival cohort + full network)" else "table"
+    figWord <- if (popFull)
+        "comparison figures (survival cohort + full network)"
+        else "comparison figure"
     if (kmfor == "none")
-        cat("Step 5 - done (", nrow(dd), "significant facet row(s); table + ",
-            "comparison figure in ", results, ")\n")
+        cat(paste0("Step 5 - done (", nrow(dd),
+                   " significant facet row(s); ", tabWord, " + ", figWord,
+                   " in ", results, ")\n"))
     else
-        cat("Step 5 - done (", nrow(dd), "significant facet row(s); table + ",
-            "KM curves + comparison figure in ", results, ")\n")
+        cat(paste0("Step 5 - done (", nrow(dd),
+                   " significant facet row(s); ", tabWord,
+                   " + KM curves + ", figWord, " in ", results, ")\n"))
 }
 
 step5()
