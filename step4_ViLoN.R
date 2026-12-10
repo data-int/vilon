@@ -435,42 +435,81 @@ for (d in 1:length(dataTypes)) {
         dat1[dat1 <= thr] <- 0
         diag(dat1) <- 0 # get rid of self-loops
 
-        # logit transform the data to make it analysable under Gaussian distribution
-        # only Gaussian distribution can potentially be applied to our data (wrt its properties)
+        # logistic-CDF transform of the data to make it analysable under
+        # Gaussian distribution; only Gaussian distribution can potentially
+        # be applied to our data (wrt its properties).  O25: plogis is the
+        # logistic CDF (expit), NOT the logit (qlogis); the frozen paper
+        # recipe is plogis and it stays -- tiny positive edges map to
+        # 0.5 + x/4 and absent edges (0) to exactly 0.5.
         dat1 <- plogis(dat1)
         diag(dat1) <- 0 # get rid of self-loops
 
         # find communities in the first patient
-        res1 <- BM_gaussian(membership_type='SBM', adj=dat1, verbosity=0, autosave='', plotting='', exploration_factor=1.5, explore_min=minC, explore_max=maxC, ncores=threads)
-        res1$estimate()
+        ## O25 (2026-12-10, epu25p389 task 146 / TXHQ11A0163): a degenerate
+        ## bpg (an extreme low-magnitude DE sample: every plogis-mapped edge
+        ## weight within ~1e-5 of 0.5) leaves BM_gaussian an adjacency
+        ## matrix constant to 5 digits and makes blockmodels 1.1.5 throw an
+        ## internal index error before it returns ("attempt to select less
+        ## than one element in get1index", <1 s, every k; reproduced
+        ## single-threaded on the patient's own bpg).  Uncaught, that
+        ## task-body error propagates out of the doMC foreach and aborts
+        ## the whole run after all the other patients have finished, with
+        ## every post-loop output unwritten.  Now: catch the error,
+        ## validate the result (the non-error degenerate return -- an
+        ## all-NA ICL, whose which.max is integer(0) -- would crash the
+        ## same selection below, x[[0]] being a get1index error), and on
+        ## either failure leave the slot EMPTY: the F1 filter below drops
+        ## the patient with a NOTE and a raw dump, exactly like a
+        ## dead-worker slot.  Happy path: identical calls in identical
+        ## order, no extra RNG, byte-identical checkpoints.
+        bmCtx <- new.env()
+        res1 <- tryCatch(
+            {
+                res1 <- BM_gaussian(membership_type='SBM', adj=dat1, verbosity=0, autosave='', plotting='', exploration_factor=1.5, explore_min=minC, explore_max=maxC, ncores=threads)
+                res1$estimate()
+                res1
+            },
+            error = function(e) { bmCtx$err <- conditionMessage(e); NULL })
+        ## select the optimal number of clusters
+        ## if we set a hard minC and maxC, the optimal will be this number;
+        ## 0 means the result is unusable (O25) and the slot goes bad
+        selOpt <- vilon_pp_bm_selopt(res1)
+        if (selOpt == 0L) {
+            if (ppmon) {
+                reason <- if (!is.null(bmCtx$err))
+                    paste0("BM_gaussian error: ", bmCtx$err)
+                else if (is.null(res1)) "BM_gaussian error (no message)"
+                else sprintf("unusable result: ICL len=%d, finite=%d",
+                             length(res1$ICL), sum(is.finite(res1$ICL)))
+                cat(sprintf("STEP4 pp %s: BAD-SLOT (%s) %s\n",
+                            p1, reason, format(Sys.time())))
+            }
+            ## no ppList entry, no checkpoint: the F1 filter drops the slot
+        } else {
+            # select data with the clusters
+            clustering1 <- as.data.frame(res1$memberships[[selOpt]]$Z, row.names=nodeNames)
+            clustering1$cluster <- apply(clustering1, 1, function(x) as.numeric(which.max(x))) # label data point's cluster
+            comm <- clustering1$cluster
 
-        # select the optimal number of clusters
-        # if we set a hard minC and maxC, the optimal will be this number
-        selOpt <- which.max(res1$ICL)
+            # save results into a patient-patient network
+            ppList[[p1]] <- comm
 
-        # select data with the clusters
-        clustering1 <- as.data.frame(res1$memberships[[selOpt]]$Z, row.names=nodeNames)
-        clustering1$cluster <- apply(clustering1, 1, function(x) as.numeric(which.max(x))) # label data point's cluster
-        comm <- clustering1$cluster
-
-        # save results into a patient-patient network
-        ppList[[p1]] <- comm
-
-        ## O24 (F4/F3): checkpoint + done line (ppmon only).  The
-        ## checkpoint is written BEFORE the done line, so a crash in
-        ## between still leaves a valid checkpoint for the resume of the
-        ## next run.  Under doMC (silent=FALSE, the default) the task
-        ## stdout reaches the launch log; live with stdbuf -o0 -e0.
-        if (ppmon) {
-            saveRDS(list(p1 = p1, comm = comm, ksel = selOpt,
-                         nKexplored = length(res1$ICL),
-                         ICLbest = res1$ICL[selOpt],
-                         bpgmd5 = bpgmd5[i], ppexplore = c(minC, maxC)),
-                    file = file.path(ckptDir, paste0(data[i], ".pp.rds")))
-            cat(sprintf("STEP4 pp %s: done ksel=%d nKexplored=%d ICLbest=%.2f elapsed=%ds %s\n",
-                        p1, selOpt, length(res1$ICL), res1$ICL[selOpt],
-                        as.integer(difftime(Sys.time(), t0, units = "secs")),
-                        format(Sys.time())))
+            ## O24 (F4/F3): checkpoint + done line (ppmon only).  The
+            ## checkpoint is written BEFORE the done line, so a crash in
+            ## between still leaves a valid checkpoint for the resume of
+            ## the next run.  Under doMC (silent=FALSE, the default) the
+            ## task stdout reaches the launch log; live with stdbuf -o0 -e0.
+            if (ppmon) {
+                saveRDS(list(p1 = p1, comm = comm, ksel = selOpt,
+                             nKexplored = length(res1$ICL),
+                             ICLbest = res1$ICL[selOpt],
+                             bpgmd5 = bpgmd5[i], ppexplore = c(minC, maxC)),
+                        file = file.path(ckptDir, paste0(data[i], ".pp.rds")))
+                cat(sprintf("STEP4 pp %s: done ksel=%d nKexplored=%d ICLbest=%.2f elapsed=%ds %s\n",
+                            p1, selOpt, length(res1$ICL), res1$ICL[selOpt],
+                            as.integer(difftime(Sys.time(), t0, units = "secs")),
+                            format(Sys.time())))
+            }
         }
 
         # make the result final - necessary because of the parallel runs
@@ -500,7 +539,13 @@ for (d in 1:length(dataTypes)) {
 ## patients with a NOTE, keep the raw slots for post-mortem, and shrink
 ## pats/nPatients/fitPats so the VI normalization (1/log(nPatients)), the
 ## k clamp and stats$fullSize describe the network that actually exists.
-## The happy path (no dead workers) prints and writes nothing.
+## O25 (2026-12-10) extends the tolerated shapes to in-task R failures: a
+## degenerate bpg (epu25p389 task 146, TXHQ11A0163) made BM_gaussian throw
+## inside the task body, which propagated out of the foreach and aborted
+## the run after all 388 other slots had finished; the O25-guarded task
+## body now catches that (and any BM error / unusable result) and leaves
+## the slot empty, so it arrives here as a NULL-ish bad shape.
+## The happy path (no bad slots) prints and writes nothing.
 badIdsAll <- character(0)
 for (d in 1:length(dataTypes)) {
     f <- vilon_pp_slots_filter(ppClust[[d]], patsByType[[d]], ncolBpg)
@@ -508,9 +553,10 @@ for (d in 1:length(dataTypes)) {
         saveRDS(ppClust[[d]], file = paste0(results, "/step4_ppClust_",
                                             dataTypes[d], ".raw.rds"))
         cat("NOTE: ", length(f$badIds), " per-patient slot(s) of type '",
-            dataTypes[d], "' lost to dead worker(s); dropped from the ",
-            "network: ", paste(f$badIds, collapse = " "), " (raw slots in ",
-            "results/step4_ppClust_", dataTypes[d], ".raw.rds)\n", sep = "")
+            dataTypes[d], "' unusable (dead worker / degenerate BM result, ",
+            "O25); dropped from the network: ", paste(f$badIds,
+            collapse = " "), " (raw slots in results/step4_ppClust_",
+            dataTypes[d], ".raw.rds)\n", sep = "")
         ppClust[[d]] <- f$slots
         badIdsAll <- c(badIdsAll, f$badIds)
     }

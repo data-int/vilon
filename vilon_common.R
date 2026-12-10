@@ -173,6 +173,30 @@ vilon_pp_slots_filter <- function(slots, patIds, ncolBpg) {
   list(slots = slots[!bad], badIds = patIds[bad])
 }
 
+## --- per-patient BM_gaussian result validation (O25) -----------------------
+## A degenerate per-patient bpg (an extreme low-magnitude DE sample: every
+## plogis-mapped edge weight within ~1e-5 of 0.5, absent edges exactly 0.5)
+## leaves BM_gaussian an adjacency matrix constant to 5 digits and makes
+## blockmodels 1.1.5 throw an internal index error inside the call
+## (reproduced 2026-12-10 on epu25p389 patient TXHQ11A0163: "attempt to
+## select less than one element in get1index", <1 s, every k).  The task
+## body must not let that (or a degenerate non-error return) reach the
+## memberships selection: which.max over an all-NA ICL is integer(0), and
+## x[[0]] is exactly the get1index error that aborted the epu25p389 run
+## (task 146) after all 388 other slots had finished.  This helper returns
+## the ICL-best selection index, or 0 when the result is unusable; the task
+## body then leaves the slot empty and vilon_pp_slots_filter (F1) drops the
+## patient with a NOTE and a raw dump, exactly like a dead-worker slot.
+vilon_pp_bm_selopt <- function(res1) {
+  if (is.null(res1)) return(0L)
+  sel <- which.max(res1$ICL)
+  if (length(sel) != 1L || is.na(sel) || sel < 1L) return(0L)
+  mem <- res1$memberships
+  if (is.null(mem) || length(mem) < sel) return(0L)
+  if (is.null(mem[[sel]]$Z)) return(0L)
+  as.integer(sel)
+}
+
 ## --- CSV row-name handling ---------------------------------------------------
 ## base R's read.csv/read.table does NOT promote an unnamed leading column
 ## to row names (tested in R 4.3.1: quoted/unquoted, with/without header,

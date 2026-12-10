@@ -16,6 +16,12 @@
 #   (e) interim: read-only analysis on the completed checkpoints --
 #       outputs under results/interim/ with the INTERIM label, k clamped
 #       to the finished subset, final root-level artifacts byte-identical
+#   (f) O25: a degenerate bpg (all plogis-mapped edges within ~1e-5 of
+#       0.5, the epu25p389 TXHQ11A0163 shape) makes BM_gaussian throw an
+#       internal get1index error; the guarded task body leaves the slot
+#       empty, F1 drops the patient with a NOTE + raw dump, and the run
+#       COMPLETES on the remaining patients (before O25 the error
+#       aborted the whole foreach after all other slots had finished)
 # ---------------------------------------------------------------------------
 
 ## -- scratch-case builder (pattern: test-10's clustfor scratch) ----------
@@ -304,4 +310,104 @@ test_that("interim: read-only analysis on completed checkpoints, finals untouche
                                    pattern = "\\.pp\\.rds$")), 7)
   expect_false(file.exists(file.path(sc, "results",
                                      "step4_ppClust_rnaseq.raw.rds")))
+})
+
+test_that("O25: vilon_pp_bm_selopt selects the ICL-best k, or 0 on unusable results", {
+  Z <- function(n = 4) matrix(sample(0:1, n * 2, TRUE), nrow = n)
+  ok <- list(ICL = c(1, 3, 2),
+             memberships = list(list(Z = Z()), list(Z = Z()), list(Z = Z())))
+  expect_equal(vilon_pp_bm_selopt(ok), 2L, label = "the ICL-best index")
+  expect_equal(vilon_pp_bm_selopt(NULL), 0L, label = "NULL result (BM error)")
+  expect_equal(vilon_pp_bm_selopt(list(ICL = NULL)), 0L, label = "NULL ICL")
+  expect_equal(vilon_pp_bm_selopt(list(ICL = c(NA, NA, NA))), 0L,
+               label = "all-NA ICL (the epu25p389 task-146 shape)")
+  expect_equal(vilon_pp_bm_selopt(
+                   list(ICL = c(NA, 2, NA),
+                        memberships = list(list(Z = Z()), list(Z = Z())))),
+               2L, label = "partial NAs: the finite max wins")
+  expect_equal(vilon_pp_bm_selopt(list(ICL = c(1, 3), memberships = NULL)),
+               0L, label = "NULL memberships")
+  expect_equal(vilon_pp_bm_selopt(
+                   list(ICL = c(1, 3), memberships = list(list(Z = Z())))),
+               0L, label = "memberships shorter than the selection")
+  expect_equal(vilon_pp_bm_selopt(
+                   list(ICL = c(1, 3),
+                        memberships = list(list(Z = Z()), NULL))),
+               0L, label = "NULL entry at the selected k")
+})
+
+test_that("O25: a degenerate bpg leaves an empty slot; F1 drops the patient, run completes", {
+  cd <- ensure_a("step4vilon")
+  sc <- vilon_robust_scratch(cd, "o25bad", c("ppmon\t1", "cores\t8"))
+
+  ## scale one patient's bpg (all 3 types) by 1e-4: every plogis-mapped
+  ## edge lands within ~1e-7 of 0.5 (absent edges exactly 0.5) -- the
+  ## constant-matrix degeneracy of epu25p389 patient TXHQ11A0163,
+  ## reproduced on the toy: BM_gaussian throws the internal get1index
+  ## error in <1 s at every k
+  ids <- robust_bpg_ids(sc)
+  badId <- ids[4]
+  nbpgs <- list.files(file.path(sc, "bpgs"),
+                      paste0("\\.", badId, "\\.prior01\\.bpg$"))
+  expect_equal(length(nbpgs), 3, label = "the patient has a bpg per type")
+  for (f in nbpgs) {
+    fp <- file.path(sc, "bpgs", f)
+    m <- as.matrix(read.table(fp, sep = "\t", header = FALSE, fill = TRUE,
+                              stringsAsFactors = FALSE))
+    write.table(m * 1e-4, fp, sep = "\t", quote = FALSE,
+                row.names = FALSE, col.names = FALSE)
+  }
+
+  ## -- full run: COMPLETES (no abort), 21 done + 3 BAD-SLOT (the degenerate
+  ##    patient fails in all 3 types), an F1 NOTE per type naming the
+  ##    patient, raw dumps, a 7-patient network --
+  out <- run_step4_pinned(sc)
+  expect_equal(length(grep("STEP4 pp .*: done", out)), 21,
+               label = "21 of 24 slots done (the bad patient fails in 3 types)")
+  expect_equal(length(grep("STEP4 pp .*: BAD-SLOT", out)), 3,
+               label = "one BAD-SLOT line per type")
+  expect_true(any(grepl("STEP4 pp .*: BAD-SLOT", out)),
+              label = "the BAD-SLOT line")
+  expect_true(any(grepl("get1index", out)),
+              label = "the blockmodels error quoted in the BAD-SLOT line")
+  expect_true(any(grepl("NOTE: 1 per-patient slot\\(s\\) of type 'rnaseq' unusable",
+                        out)), label = "the F1 NOTE for the bad type")
+  expect_true(any(grepl(paste0(badId, " \\(raw slots in"), out)),
+              label = "the bad patient named in the NOTE")
+  for (t in c("rnaseq", "meth", "cnvsnp")) {
+    expect_true(file.exists(file.path(sc, "results",
+                          paste0("step4_ppClust_", t, ".raw.rds"))),
+                label = paste0(t, ": the raw dump is written"))
+    ck <- list.files(file.path(sc, "results", paste0("ppClust_", t)),
+                     pattern = "\\.pp\\.rds$")
+    expect_equal(length(ck), 7,
+                 label = paste0(t, ": no checkpoint for the bad slot"))
+  }
+  ## 7 patients -> the k range clamps to 2:6 (the interim-test shape)
+  for (k in 2:6) {
+    f <- file.path(sc, "results",
+                   sprintf("integrated_stratification_ViLoN.%d.clusters.csv", k))
+    expect_equal(nrow(read.csv(f, check.names = FALSE,
+                               stringsAsFactors = FALSE)), 7,
+                 label = paste0("k=", k, ": the 7-patient network"))
+  }
+  expect_false(file.exists(file.path(
+      sc, "results", "integrated_stratification_ViLoN.7.clusters.csv")))
+  st <- new.env()
+  load(file.path(sc, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = st)
+  expect_true(nrow(st$stats) == 0 || all(st$stats$fullSize == 7),
+              label = "stats describe the 7-patient network")
+
+  ## -- resume: the bad patient has no checkpoint, so it recomputes (fast)
+  ##    and fails the same way; the 7 good slots resume; outputs identical
+  out2 <- run_step4_pinned(sc)
+  expect_true(any(grepl("STEP4 pp resume \\(rnaseq\\): 7 of 8", out2)),
+              label = "the 7 good slots resume")
+  expect_equal(length(grep("STEP4 pp .*: done", out2)), 0,
+               label = "no healthy slot recomputed")
+  expect_true(any(grepl("STEP4 pp .*: BAD-SLOT", out2)),
+              label = "the degenerate patient fails identically on resume")
+  a <- new.env()
+  load(file.path(sc, "THCA_rnaseq.meth.cnvsnp-int.ViLoN.Rda"), envir = a)
+  expect_identical(a$stats, st$stats, label = "stats identical after resume")
 })
