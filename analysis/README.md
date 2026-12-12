@@ -105,12 +105,22 @@ Rscript analysis/rank_change.R \
     --ref  <run_dir>/analysis/<can>.grRef.pw-weights.recomputed.tsv \
     --comp <run_dir>/analysis/<can>.gr2.pw-weights.recomputed.tsv \
     --tag <name> [--thr 2] [--focus ref|comp] [--top 25] \
-    [--outdir <dir>] [--noplots 1]
+    [--outdir <dir>] [--noplots 1] \
+    [--names <pathway-name-file>] [--names-thr 10]
 ```
 
 Outputs: `<tag>_rank_change.tsv`, `<tag>_rank_change.png` (skipped with
 `--noplots`; the figure is drawn on the offscreen `png()` device, so no
 display is needed), `<tag>_rank_change.log`.
+
+`--names FILE` adds a short name line under each comparison-side entry:
+the highlighted pathway (always) and every other union member with
+`|rk.diff| >= --names-thr`.  FILE is a `<pathway>\t<name>` map — the
+KEGG `map_ko_name.txt.gz` works as-is (plain text or gzip); `[EC:...]`
+suffixes are dropped and names are word-truncated to ~52 characters.
+The figure box is widened to the left only if a name would overflow
+it.  Without `--names` the figure is the paper's KO-id-only version
+and stays byte-identical.
 
 ### 3. `pathway_rank_change.R` — rank change + S10-style gene drill-down
 

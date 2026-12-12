@@ -153,6 +153,32 @@ test_that("analysis/rank_change rebuilds the S15-style union table", {
   png <- file.path(out, "t9f_rank_change.png")
   expect_true(file.exists(png), label = "figure written")
   expect_gt(file.size(png), 1e4, label = "figure non-trivial")
+
+  ## --names: a <pathway>\t<name> map annotates the figure; the
+  ## highlighted pathway is always named.  The no-names figure must
+  ## stay byte-identical on re-run (the paper route is untouched).
+  nam <- file.path(out, "toy_names.tsv")
+  thf <- read_tsv(file.path(out, "t9f_rank_change.tsv"))
+  writeLines(paste0(thf[["pw"]], "\ttoy name for ", thf[["pw"]]), nam)
+  rc3 <- paste0("--ref ",
+                shq(file.path(out, "THCA.grRef.pw-weights.recomputed.tsv")),
+                " --comp ",
+                shq(file.path(out, "THCA.gr2.pw-weights.recomputed.tsv")),
+                " --tag t9fn --thr 2 --focus ref",
+                " --names ", shq(nam), " --names-thr 2")
+  run_analysis(cd, out, "rank_change.R", rc3, errname = "rank_change_names.err")
+  expect_true(file.exists(file.path(out, "t9fn_rank_change.png")),
+              label = "named figure written")
+  lg <- readLines(file.path(out, "t9fn_rank_change.log"), warn = FALSE)
+  expect_true(any(grepl("^named figure: [1-9]", lg)),
+              label = "log reports annotated entries")
+  out3 <- file.path(cd, "analysis_test_rc3")
+  unlink(out3, recursive = TRUE); dir.create(out3)
+  run_analysis(cd, out3, "rank_change.R", rc2, errname = "rank_change_fig.err")
+  png3 <- file.path(out3, "t9f_rank_change.png")
+  expect_identical(readBin(png, "raw", file.size(png)),
+                   readBin(png3, "raw", file.size(png3)),
+                   label = "no-names figure byte-identical across re-runs")
 })
 
 test_that("analysis/pathway_rank_change does the S10-style drill-down", {

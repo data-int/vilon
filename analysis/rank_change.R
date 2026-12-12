@@ -30,7 +30,17 @@
 ##   Rscript analysis/rank_change.R --ref <grRef.pw-weights.recomputed.tsv> \
 ##       --comp <gr2.pw-weights.recomputed.tsv> --tag <NAME> \
 ##       [--thr 2] [--focus ref|comp] [--top 25] [--outdir <dir>] \
-##       [--noplots] [--expect-hl <PATHWAY>]
+##       [--noplots] [--expect-hl <PATHWAY>] \
+##       [--names <pathway-name-file>] [--names-thr 10]
+##
+##   --names FILE: optional pathway-name map, <pathway>\t<name> (e.g. the
+##       KEGG map_ko_name file, plain text or gzipped).  When given, the
+##       figure adds a short name line (word-truncated to ~52 chars,
+##       [EC:...] stripped) under the comparison-side entry of the
+##       highlighted pathway (always) and of every other union member
+##       with |rk.diff| >= --names-thr.  The paper figure (KO ids only)
+##       is the default and stays byte-identical when --names is not
+##       passed.
 ##
 ## OUTPUTS (into --outdir)
 ##   <tag>_rank_change.tsv   union table, sorted |rk.diff| desc
@@ -66,8 +76,26 @@ outdir   <- get_opt("outdir", dirname(normalizePath(refFile)))
 noplots  <- get_opt("noplots", "0") == "1"
 expectHl <- get_opt("expect-hl", NA_character_)
 if (is.na(expectHl)) expectHl <- NULL
+namesFile  <- get_opt("names", NA_character_)
+if (is.na(namesFile)) namesFile <- NULL
+namesThr   <- as.numeric(get_opt("names-thr", "10"))
 stopifnot(focus %in% c("ref", "comp"))
 stopifnot(file.exists(refFile), file.exists(compFile))
+## optional pathway-name map (--names): <pathway>\t<name>, plain text or
+## gzipped (file()/readLines autodetects .gz); "KEGG_" prefixes are
+## stripped so both id forms match.  [EC:...] is dropped (the name the
+## figure shows is the enzyme/function name, not the EC number).
+nameMap <- NULL
+nameLines <- NULL              # filled in the plotting block below
+if (!is.null(namesFile)) {
+  stopifnot(file.exists(namesFile))
+  np <- strsplit(readLines(namesFile, warn = FALSE), "\t")
+  kvs <- Filter(function(p) length(p) >= 2, np)
+  nameMap <- setNames(
+    vapply(kvs, function(p) sub("\\[EC:.*$", "", trimws(p[2])), character(1)),
+    sub("^KEGG_", "", vapply(kvs, `[`, character(1), 1)))
+  nameMap <- nameMap[!duplicated(names(nameMap))]
+}
 dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
 
 ## ---- read one group file ------------------------------------------------------
@@ -127,7 +155,8 @@ if (!is.null(expectHl) && !identical(hlRow$pw, expectHl))
 
 ## ---- paper-style figure ------------------------------------------------------
 figureRanks <- function(L, R, labLeft, labRight, figTitle, highlight = NULL,
-                        labels.offset = 0.1, arrow.len = 0.1) {
+                        labels.offset = 0.1, arrow.len = 0.1,
+                        xLim = c(-5.2, 5.2), nameLines = NULL) {
   old.par <- par(mar = c(1, 1, 3, 1))
   mL <- length(L$main); mR <- length(R$main)
   nL <- mL + length(L$gray$pw)
@@ -141,7 +170,7 @@ figureRanks <- function(L, R, labLeft, labRight, figTitle, highlight = NULL,
   yR <- nR - seq_len(nR) + 1
 
   plot(rep(-.5, nL), yL, pch = 20, cex = 1.0,
-       xlim = c(-5.2, 5.2), ylim = c(0, max(nL, nR) + 2),
+       xlim = xLim, ylim = c(0, max(nL, nR) + 2),
        axes = FALSE, xlab = "", ylab = "")
   points(rep(.5, nR), yR, pch = 20, cex = 1.0)
 
@@ -166,6 +195,14 @@ figureRanks <- function(L, R, labLeft, labRight, figTitle, highlight = NULL,
        cex = 0.95, pos = 2, col = colL)
   text(rep(.5 + labels.offset, nR), yR, paste(rkR, allR),
        cex = 0.95, pos = 4, col = colR)
+
+  ## optional short-name lines under comparison-side entries (--names);
+  ## absent from the paper figure, which stays byte-identical without it
+  if (!is.null(nameLines) && any(nameLines != "")) {
+    show <- nameLines != ""
+    text(rep(-.5 - labels.offset, sum(show)), yL[show] - 0.27,
+         nameLines[show], cex = 0.68, pos = 2, col = colL[show])
+  }
 
   ## arrows: every left entry -> its position in the right list; gray when
   ## either endpoint is a faded (union-outlier) entry, red for the highlight
@@ -214,23 +251,75 @@ if (!noplots) {
                                                 rank = grayLeft$rank))
   refSide  <- list(main = ref$top,  gray = list(pw = grayRight$pw,
                                                 rank = grayRight$rank))
+  ## optional --names: a short name line under each comparison-side entry
+  ## whose |rk.diff| >= namesThr; the paper box is kept, widened to the
+  ## left only if a name would overflow it
+  xLim <- c(-5.2, 5.2); pngW <- 1650
+  if (!is.null(nameMap)) {
+    leftPws <- c(sub("^KEGG_", "", compSide$main),
+                 sub("^KEGG_", "", compSide$gray$pw))
+    hlPw <- sub("^KEGG_", "", hlRow$pw)
+    nameLines <- vapply(leftPws, function(pw) {
+      d  <- th$rk.diff[match(pw, th$pw)]
+      nm <- nameMap[pw]
+      ## the highlighted pathway is always named, others at |rk.diff| >= thr
+      if (is.na(nm) || (is.na(d) || abs(d) < namesThr) && pw != hlPw)
+        return("")
+      nm <- sub("\\[EC:.*$", "", trimws(nm))
+      if (nchar(nm) > 52) {          # word-boundary truncation
+        cut <- substr(nm, 1, 52)
+        pos <- gregexpr(" ", cut)[[1]]
+        if (length(pos) >= 1) cut <- substr(cut, 1, max(pos))
+        nm <- paste0(sub("[ ]$", "", cut), "...")
+      }
+      nm
+    }, character(1))
+    if (any(nameLines != "")) {
+      ## measure the longest name on a throwaway device of the target
+      ## type (identical font metrics; strwidth needs a current plot
+      ## region on this R build)
+      tmpPng <- tempfile(fileext = ".png")
+      png(tmpPng, width = 1650, height = 1500, res = 150)
+      plot(0, 0, xlim = c(-5.2, 5.2), ylim = c(0, 1), axes = FALSE,
+           xlab = "", ylab = "")
+      wMax <- max(strwidth(nameLines[nameLines != ""], cex = 0.68))
+      dev.off()
+      unlink(tmpPng)
+      ## the 10.4-unit paper box spans 11 physical inches; keep that
+      ## mapping when widening so character sizes are unchanged
+      need <- -.6 - wMax * 11 / 10.4
+      if (need < xLim[1]) {
+        xLim[1] <- need - 0.15
+        pngW <- round(150 * (xLim[2] - xLim[1]) * 11 / 10.4)
+      }
+    }
+  }
   ## paper orientation (S15): left = comparison group, right = reference
   png(file.path(outdir, sprintf("%s_rank_change.png", tag)),
-      width = 1650, height = 1500, res = 150)   # 11 x 10 inches at 150 dpi
+      width = pngW, height = 1500, res = 150)   # 11 x 10 inches at 150 dpi
   figureRanks(compSide, refSide, labLeft = labComp, labRight = labRef,
               figTitle = sprintf("%s: top-%d pathway centrality ranks, %s (comparison) vs %s (reference)",
                                  tag, topN, labComp, labRef),
-              highlight = hlRow$pw)
+              highlight = hlRow$pw, xLim = xLim, nameLines = nameLines)
   dev.off()
   log(sprintf("wrote %s_rank_change.png", tag))
+  if (!is.null(nameLines) && any(nameLines != ""))
+    log(sprintf("named figure: %d comparison-side entries annotated (--names-thr %g)",
+                sum(nameLines != ""), namesThr))
 }
 
-writeLines(c(
+logFile <- file.path(outdir, sprintf("%s_rank_change.log", tag))
+logContent <- c(
   sprintf("rank change: %s (comparison) vs %s (reference)", labComp, labRef),
   "rank semantics: paper rank = row index of the group file (rows pre-sorted",
   "asc avgRank); top-N rank = position among the file's first N rows;",
   "fallback = full-file rank; rk.diff = comp.rk - ref.rk (>0: more central in ref)",
   "highlight = drilled-down pathway (|rk.diff| > thr) with the best rank in the focus group",
   sprintf("files: %s | %s", basename(refFile), basename(compFile))
-), file.path(outdir, sprintf("%s_rank_change.log", tag)))
-cat("wrote:", file.path(outdir, sprintf("%s_rank_change.log", tag)), "\nDONE\n")
+)
+if (!is.null(nameLines) && any(nameLines != ""))
+  logContent <- c(logContent,
+                  sprintf("named figure: %d comparison-side entries annotated (--names %s, --names-thr %g)",
+                          sum(nameLines != ""), basename(namesFile), namesThr))
+writeLines(logContent, logFile)
+cat("wrote:", logFile, "\nDONE\n")

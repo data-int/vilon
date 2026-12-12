@@ -2148,3 +2148,45 @@ Also: tests/README.md's layout listing stopped at test-08 and never
 listed the five tests/-root step-level harnesses (test_vilon_common,
 test_step1/2/4/5) -- completed; the per-test detail stays in the
 MERGE_NOTES O entries and the test file headers.
+
+## O29 (2026-12-11): analysis/rank_change.R gains --names /
+## --names-thr -- pathway-name annotation on the S15-style figure
+
+Motivation: the epu25p389 big-movers drill-down (two survival
+facets vs the reference stratum, both highlighted on K00297) ran
+into "which pathway is this?": the figure shows KO ids, and a
+highlighted id without its name is not self-explanatory.  The name
+source is a KEGG KO -> name map (map_ko_name.txt.gz format), which
+a run already carries for other purposes.
+
+Behavior: --names FILE takes a <pathway>\t<name> map (plain text or
+gzip; readLines autodetects .gz).  "KEGG_" prefixes are stripped so
+both id forms match, [EC:...] suffixes are dropped (the figure
+shows the enzyme/function name, not the EC number), duplicates keep
+the first.  --names-thr (default 10) sets the |rk.diff| gate: a
+name line is drawn under every comparison-side union entry with
+|rk.diff| >= namesThr, and the highlighted pathway is ALWAYS named
+regardless of the gate.  Names are word-boundary truncated to 52
+characters ("..."), right-aligned, cex 0.68, just below the entry
+in the entry's color.  The paper box (xLim -5.2..5.2, 1650x1500)
+is widened to the left only if a name would overflow it; the width
+is measured on a throwaway png device of identical type and size
+(strwidth needs a current plot region on this R build), and the
+10.4-unit box / 11-inch mapping is kept when widening so
+character sizes are unchanged.  When any name is drawn, the log
+file gains a "named figure: N ... annotated" line (the figure code
+is otherwise untouched).
+
+Default unchanged: without --names, both the figure and the log
+stay byte-identical to the pre-O29 code -- verified on epu25p389
+(md5-stable no-names re-gens for both intF1 and intF3 figures:
+3b3067b4... / f13265bb...).  Implementation notes: get_opt's
+optional-no-value sentinel is NA_character_ (not NULL) on this R
+build; the code maps it to NULL.  nameLines is initialized at the
+top (NULL) so the log block is defined in --noplots mode too.
+
+Tests: test-09 extended -- a toy names map built from the union
+table itself; the named figure is written; the log reports the
+annotated count; and a no-names re-gen in a fresh outdir must be
+byte-identical (raw) to the first no-names figure.  test-09 70/0
+after the log fix (2026-12-11).
